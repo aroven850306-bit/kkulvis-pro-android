@@ -40,6 +40,7 @@ import com.ftp240.kkulvis.ble.BleSensorManager
 import com.ftp240.kkulvis.service.CoachingForegroundService
 import com.ftp240.kkulvis.voice.VoiceCoachManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -232,6 +233,10 @@ class MainActivity : ComponentActivity() {
     private var handsFreeState = mutableStateOf(false)
     private var handsFreeStageState = mutableStateOf("WAKE")
     private var wakeWordState = mutableStateOf("꿀비스")
+
+    // 마이크 충돌 방지용 코루틴 Job
+    private var handsFreeJob: Job? = null
+    private var pttJob: Job? = null
 
     // API 키는 한 번 저장하면 바꾸기 전까지 ACTIVE 유지
     private var customApiKeyState = mutableStateOf("")
@@ -476,60 +481,73 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
-    // 발화 문장이 의문문인지 평서문인지 판별
-    private fun classifyUtteranceType(text: String): String {
-        val trimmed = text.trim()
-        val isQuestion = trimmed.endsWith("?") ||
-            Regex("(까요|나요|인가요|건가요|할까|일까|어때|어떻게|얼마|몇|왜|뭐|무슨|어디|언제|괜찮아|맞아|좋을까|낮출까|올릴까)$").containsMatchIn(trimmed) ||
-            Regex("(질문|궁금|알려줘|말해줘|추천해줘)").containsMatchIn(trimmed)
-        return if (isQuestion) "의문문" else "평서문"
+    private fun cancelAllVoiceLoops() {
+        handsFreeJob?.cancel()
+        handsFreeJob = null
+        pttJob?.cancel()
+        pttJob = null
+        stopVoiceSafe()
     }
 
-    // 핸즈프리 다회 호출 루프 (커스텀 호출어 지원 + "예! 후니훈." 응답 + 질문 후 자동 재대기)
+    // 발화 문장이 의문문인지 평서문인지 판별
+    // 핸즈프리 다회 호출 루프 (커스텀 호출어 지원 + "예! 후니훈." 응답 + 타임아웃 자동 재가동)
     private fun startHandsFreeWakeLoop() {
+        cancelAllVoiceLoops()
         if (!handsFreeState.value) return
         handsFreeStageState.value = "WAKE"
-        stopVoiceSafe()
-        lifecycleScope.launch {
-            delay(350)
-            if (!handsFreeState.value) return@launch
-            voiceManager.startListening { spoken ->
-                if (!handsFreeState.value) return@startListening
+        handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
+            delay(500)
+            while (handsFreeState.value) {
+                handsFreeStageState.value = "WAKE"
+                var gotCallback = false
+                var spokenText = ""
+                voiceManager.startListening { spoken ->
+                    spokenText = spoken
+                    gotCallback = true
+                }
+                // 콜백이 안 와도 영원히 멈추지 않도록 최대 6초 감시
+                var waitedMs = 0
+                while (!gotCallback && waitedMs < 6000 && handsFreeState.value) {
+                    delay(150)
+                    waitedMs += 150
+                }
+                if (!handsFreeState.value) break
+
                 val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
                 val wakeRegex = Regex("${Regex.escape(customWake)}|꿀비스|꿀비|꿀비야|코치야|코치님|코치")
-                if (wakeRegex.containsMatchIn(spoken)) {
+                if (gotCallback && spokenText.isNotBlank() && wakeRegex.containsMatchIn(spokenText)) {
                     handsFreeStageState.value = "COMMAND"
-                    addLog("호출감지", "\"$spoken\" → 질문 대기", Color(0xFFFBBF24))
+                    addLog("호출감지", "\"$spokenText\" → 질문 대기", Color(0xFFFBBF24))
                     voiceManager.speak("예! 후니훈.")
-                    lifecycleScope.launch {
-                        delay(1350)
-                        if (!handsFreeState.value) return@launch
-                        stopVoiceSafe()
-                        delay(180)
-                        voiceManager.startListening { cmd ->
-                            handsFreeStageState.value = "WAKE"
-                            val cleaned = cmd.replace(wakeRegex, "").trim()
-                            if (cleaned.isNotBlank()) {
-                                val uType = classifyUtteranceType(cleaned)
-                                addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
-                                askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
-                                lifecycleScope.launch {
-                                    delay(4500)
-                                    startHandsFreeWakeLoop()
-                                }
-                            } else {
-                                lifecycleScope.launch {
-                                    delay(600)
-                                    startHandsFreeWakeLoop()
-                                }
-                            }
-                        }
+                    delay(1500)
+                    if (!handsFreeState.value) break
+
+                    stopVoiceSafe()
+                    delay(450)
+                    var gotCmd = false
+                    var cmdText = ""
+                    voiceManager.startListening { cmd ->
+                        cmdText = cmd
+                        gotCmd = true
+                    }
+                    var cmdWait = 0
+                    while (!gotCmd && cmdWait < 8000 && handsFreeState.value) {
+                        delay(150)
+                        cmdWait += 150
+                    }
+                    handsFreeStageState.value = "WAKE"
+                    val cleaned = cmdText.replace(wakeRegex, "").trim()
+                    if (cleaned.isNotBlank()) {
+                        val uType = classifyUtteranceType(cleaned)
+                        addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
+                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
+                        delay(4500)
+                    } else {
+                        delay(400)
                     }
                 } else {
-                    lifecycleScope.launch {
-                        delay(500)
-                        startHandsFreeWakeLoop()
-                    }
+                    stopVoiceSafe()
+                    delay(650)
                 }
             }
         }
@@ -1299,17 +1317,21 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 if (isListeningState.value) {
                                     isListeningState.value = false
-                                    stopVoiceSafe()
+                                    cancelAllVoiceLoops()
                                     addLog("무전", "즉시 무전 종료됨", Color(0xFF94A3B8))
                                 } else {
                                     handsFreeState.value = false
-                                    stopVoiceSafe()
+                                    cancelAllVoiceLoops()
                                     isListeningState.value = true
-                                    addLog("무전", "듣는 중... 말씀을 마친 뒤 한 번 더 누르세요.", Color(0xFF818CF8))
-                                    lifecycleScope.launch {
-                                        delay(180)
+                                    addLog("무전", "마이크 준비 중... 잠시 후 말씀해 주세요.", Color(0xFF818CF8))
+                                    pttJob = lifecycleScope.launch(Dispatchers.Main) {
+                                        // 안드로이드 OS가 이전 마이크 점유를 완전히 해제하도록 550ms 대기
+                                        delay(550)
                                         if (!isListeningState.value) return@launch
+                                        var gotResult = false
                                         voiceManager.startListening { spoken ->
+                                            if (gotResult) return@startListening
+                                            gotResult = true
                                             isListeningState.value = false
                                             val cleaned = spoken.trim()
                                             if (cleaned.isNotBlank()) {
@@ -1319,6 +1341,13 @@ class MainActivity : ComponentActivity() {
                                             } else {
                                                 addLog("무전", "인식된 음성이 없습니다. 다시 눌러 주세요.", Color(0xFFFBBF24))
                                             }
+                                        }
+                                        // 8초 내 콜백이 없으면 버튼이 빨간색으로 굳지 않도록 자동 복구
+                                        delay(8000)
+                                        if (!gotResult && isListeningState.value) {
+                                            isListeningState.value = false
+                                            stopVoiceSafe()
+                                            addLog("무전", "마이크 응답 시간 초과 — 다시 눌러 주세요.", Color(0xFFFBBF24))
                                         }
                                     }
                                 }
@@ -1332,12 +1361,13 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 handsFreeState.value = !handsFreeState.value
                                 if (handsFreeState.value) {
+                                    isListeningState.value = false
                                     handsFreeStageState.value = "WAKE"
                                     addLog("핸즈프리", "ON — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
-                                    stopVoiceSafe()
+                                    cancelAllVoiceLoops()
                                     addLog("핸즈프리", "OFF", Color(0xFF94A3B8))
                                 }
                             },
