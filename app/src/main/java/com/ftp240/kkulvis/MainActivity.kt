@@ -135,6 +135,8 @@ class MainActivity : ComponentActivity() {
     private var isPausedState = mutableStateOf(false)
     private var isSimulatingState = mutableStateOf(false)
     private var isListeningState = mutableStateOf(false)
+    private var handsFreeState = mutableStateOf(false)
+    private var handsFreeStageState = mutableStateOf("WAKE")
 
     // 아씨오마 페달링 역학 실시간 상태 (좌측 기준, 우측 = 100 - leftBalance)
     private var balanceLeftState = mutableDoubleStateOf(51.5)
