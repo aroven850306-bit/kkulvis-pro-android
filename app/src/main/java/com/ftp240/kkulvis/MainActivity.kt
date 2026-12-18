@@ -1246,6 +1246,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun formatSec(sec: Int): String {
+        val h = sec / 3600
+        val m = (sec % 3600) / 60
+        val s = sec % 60
+        return if (h > 0) String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+        else String.format(Locale.US, "%02d:%02d", m, s)
+    }
+
     override fun onDestroy() {
         voiceManager.release()
         super.onDestroy()
