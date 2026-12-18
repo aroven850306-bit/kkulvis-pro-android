@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.ftp240.kkulvis.ai.GeminiCoachEngine
 import com.ftp240.kkulvis.ble.BleSensorManager
+import com.ftp240.kkulvis.ble.ScannedBleDevice
 import com.ftp240.kkulvis.service.CoachingForegroundService
 import com.ftp240.kkulvis.voice.VoiceCoachManager
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +234,7 @@ class MainActivity : ComponentActivity() {
     private var powerConnectedState = mutableStateOf(false)
     private var cadenceConnectedState = mutableStateOf(false)
     private var assiomaAutoCadenceState = mutableStateOf(false)
+    private val scannedBleDevices = mutableStateListOf<ScannedBleDevice>()
     // 보고서에서 자동 파싱된 오늘의 워크아웃
     private var syncedReportWorkoutState = mutableStateOf<WorkoutPlan?>(null)
     // 파워 깜빡임(0W/패킷 드롭) 방지용 마지막 유효 수신 시각 및 값
@@ -313,6 +315,16 @@ class MainActivity : ComponentActivity() {
             },
             onBalanceLeft = { leftPct ->
                 balanceLeftState.doubleValue = leftPct
+            },
+            onDeviceFound = { info ->
+                runOnUiThread {
+                    val idx = scannedBleDevices.indexOfFirst { it.address == info.address }
+                    if (idx >= 0) {
+                        scannedBleDevices[idx] = info
+                    } else {
+                        scannedBleDevices.add(info)
+                    }
+                }
             }
         )
 
@@ -1861,118 +1873,118 @@ class MainActivity : ComponentActivity() {
                         onValueChange = { tempKey = it },
                         placeholder = { Text("AIzaSy...") },
                         visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val cleaned = tempKey.trim()
-                        customApiKeyState.value = cleaned
-                        prefs.edit()
-                            .putString("gemini_api_key", cleaned)
-                            .putBoolean("gemini_api_active", cleaned.isNotBlank())
-                            .apply()
-                        aiEngine = GeminiCoachEngine(cleaned)
-                        if (cleaned.isNotBlank()) {
-                            geminiApiStatusState.value = "ACTIVE"
-                            geminiApiDetailState.value = "활성 (키 변경 전까지 유지)"
-                        } else {
-                            geminiApiStatusState.value = "UNSET"
-                            geminiApiDetailState.value = "미설정"
-                        }
-                        showApiDialog = false
-                        addLog("설정", "Gemini API 키 저장 완료 (변경 전까지 활성 유지)", Color(0xFF34D399))
-                        if (cleaned.isNotBlank()) testGeminiApiConnection(cleaned, silent = false)
-                    }) { Text("저장 및 활성화") }
-                },
-                dismissButton = { TextButton(onClick = { showApiDialog = false }) { Text("취소") } }
-            )
-        }
+        // 센서별 검색창 & 선택 팝업 (실제 BLE 스캔 결과 표시)
+        if (activeSensorSearchType != null) {
+            val sType = activeSensorSearchType!!
+            val titleText = when (sType) {
+                "POWER" -> "⚡ 파워미터 검색·선택 (실제 BLE 스캔)"
+                "CADENCE" -> "🔄 단독 케이던스 검색·선택 (실제 BLE 스캔)"
+                else -> "❤️ 심박계 검색·선택 (실제 BLE 스캔)"
+            }
+            val filteredDevices = scannedBleDevices
+                .filter { sensorSearchQuery.isBlank() || it.name.contains(sensorSearchQuery, ignoreCase = true) || it.address.contains(sensorSearchQuery, ignoreCase = true) }
+                .sortedByDescending { it.rssi }
 
-        // 개별 라이딩 파일 목록 열람/삭제 팝업
-        if (showRideFilesDialog) {
             AlertDialog(
                 onDismissRequest = {
-                    showRideFilesDialog = false
-                    selectedRideFile = null
+                    bleManager.stopScan()
+                    activeSensorSearchType = null
                 },
                 containerColor = Color(0xFF0F172A),
-                title = {
-                    Text(
-                        "📁 저장된 라이딩 파일 (${rideFileList.size}개)",
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                },
+                title = { Text(titleText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black) },
                 text = {
-                    if (rideFileList.isEmpty()) {
-                        Text(
-                            "저장된 라이딩 파일이 없습니다.",
-                            color = Color(0xFF94A3B8),
-                            fontSize = 12.sp
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sensorSearchQuery,
+                            onValueChange = { sensorSearchQuery = it },
+                            placeholder = { Text("검색된 센서 이름/주소 필터...", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            items(rideFileList, key = { it.fileName }) { record ->
-                                val balR = 100.0 - record.balanceLeft
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1E293B))
-                                        .clickable { selectedRideFile = record }
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                record.date,
-                                                color = Color(0xFF7DD3FC),
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                "${record.workout} · ${record.durationMin}분",
-                                                color = Color.White,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                deleteRideFile(record.fileName)
-                                                if (selectedRideFile?.fileName == record.fileName) {
-                                                    selectedRideFile = null
+                            Text(
+                                if (filteredDevices.isEmpty()) "주변 블루투스 센서를 검색 중입니다..." else "발견된 기기 ${filteredDevices.size}개",
+                                color = Color(0xFF7DD3FC),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            TextButton(
+                                onClick = {
+                                    scannedBleDevices.clear()
+                                    bleManager.startScanForSensors()
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text("🔄 다시 스캔", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (sType == "POWER") {
+                            Text("※ 아씨오마 선택 시 케이던스도 자동 연동됩니다.", color = Color(0xFF34D399), fontSize = 10.sp)
+                        } else if (sType == "CADENCE") {
+                            Text("※ 아씨오마 사용 중이면 따로 잡지 않아도 됩니다.", color = Color(0xFFFBBF24), fontSize = 10.sp)
+                        }
+                        if (filteredDevices.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .padding(14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("센서가 깨어 있는지(페달 회전/심박 착용) 확인하세요.", color = Color(0xFF94A3B8), fontSize = 11.sp)
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(filteredDevices, key = { it.address }) { scanned ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1E293B))
+                                            .clickable {
+                                                bleManager.stopScan()
+                                                bleManager.connectToDevice(scanned.device)
+                                                when (sType) {
+                                                    "POWER" -> {
+                                                        powerConnectedState.value = true
+                                                        if (assiomaAutoCadenceState.value) cadenceConnectedState.value = true
+                                                        addLog("BLE", "파워 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFF38BDF8))
+                                                    }
+                                                    "CADENCE" -> {
+                                                        cadenceConnectedState.value = true
+                                                        addLog("BLE", "케이던스 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFFFBBF24))
+                                                    }
+                                                    else -> {
+                                                        hrConnectedState.value = true
+                                                        addLog("BLE", "심박 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFFFB7185))
+                                                    }
                                                 }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                activeSensorSearchType = null
+                                            }
+                                            .padding(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text("삭제", color = Color(0xFFFB7185), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(scanned.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(scanned.address, color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                            }
+                                            Text("${scanned.rssi} dBm", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
-                                    Text(
-                                        "평균 ${record.avgPower}W (최대 ${record.maxPower}W) · 심박 ${record.avgHr}bpm · EF ${record.ef}",
-                                        color = Color(0xFFCBD5E1),
-                                        fontSize = 10.sp
-                                    )
-                                    Text(
-                                        "밸런스 ${String.format(Locale.US, "%.1f:%.1f", record.balanceLeft, balR)} · TE ${record.teLeft}% · PS ${record.psLeft}%",
-                                        color = Color(0xFF34D399),
-                                        fontSize = 10.sp
-                                    )
                                 }
                             }
                         }
@@ -1980,8 +1992,8 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        showRideFilesDialog = false
-                        selectedRideFile = null
+                        bleManager.stopScan()
+                        activeSensorSearchType = null
                     }) {
                         Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     }
