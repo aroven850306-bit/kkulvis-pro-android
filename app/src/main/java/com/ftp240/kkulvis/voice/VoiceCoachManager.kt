@@ -47,19 +47,22 @@ class VoiceCoachManager(private val context: Context) {
     }
 
     fun startListening(onResult: (String) -> Unit) {
-        speechRecognizer?.destroy()
+        stopListening()
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
-                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    if (!text.isNullOrBlank()) onResult(text)
+                    val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    onResult(text)
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
-                override fun onError(error: Int) {}
+                override fun onError(error: Int) {
+                    // 에러 발생 시에도 빈 문자열을 반환해 호출부 루프가 멈추지 않도록 함
+                    onResult("")
+                }
                 override fun onPartialResults(partialResults: Bundle?) {}
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
@@ -72,8 +75,19 @@ class VoiceCoachManager(private val context: Context) {
         speechRecognizer?.startListening(intent)
     }
 
+    fun stopListening() {
+        try {
+            speechRecognizer?.stopListening()
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        } catch (_: Exception) {
+        } finally {
+            speechRecognizer = null
+        }
+    }
+
     fun release() {
+        stopListening()
         tts?.shutdown()
-        speechRecognizer?.destroy()
     }
 }
