@@ -65,6 +65,10 @@ data class FullReportContext(
     val rhr: String = "50bpm",
     val readinessGrade: String = "B",
     val readinessScore: String = "-",
+    val loadFocusSummary: String = "확인 중",
+    val weeklyLoadSummary: String = "확인 중",
+    val monthlyPhysioSummary: String = "확인 중",
+    val eventPrepSummary: String = "D-106 · 고성 9.4% 업힐 대비",
     val lastRideSummary: String = "확인 중",
     val recentRidesHistory: String = "",
     val longTermTrendSummary: String = "추세 분석 대기 중"
@@ -75,6 +79,10 @@ data class FullReportContext(
     fun toAiPromptBlock(): String = buildString {
         appendLine("[현재 상태 SSOT ($date)] 피트니스(CTL): $ctl | 피로도(ATL): $atl | 밸런스(TSB): $tsb | ACWR: $acwr")
         appendLine("[웰니스] 수면: $sleepHours (수면부채 $sleepDebt) | HRV: $hrv | RHR: $rhr | 준비도: ${readinessGrade}등급(${readinessScore}점)")
+        appendLine("[가민 부하 포커스 3종] $loadFocusSummary")
+        appendLine("[주간 부하 & 피로] $weeklyLoadSummary")
+        appendLine("[월간 생리 & 효율] $monthlyPhysioSummary")
+        appendLine("[대회 준비 & 체중/W/kg] $eventPrepSummary")
         appendLine("[장기 성장 추세 (GitHub 전체 데이터 기반)] $longTermTrendSummary")
         appendLine("[직전 라이딩] $lastRideSummary")
         if (recentRidesHistory.isNotBlank()) {
@@ -145,7 +153,7 @@ class MainActivity : ComponentActivity() {
         val avgEf = if (avgP > 0 && avgH > 0) String.format("%.2f", avgP.toFloat() / avgH) else "-"
         return buildString {
             appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
-            appendLine("[현재 순간 수치] 파워: ${powerState.intValue}W (${zoneLabel(powerState.intValue)}) | 심박: ${hrState.intValue}bpm | 케이던스: ${cadenceState.intValue}rpm")
+            appendLine("[현재 순간 수치] 파워: ${powerState.intValue}W (${zoneLabel(powerState.intValue)}) | 심박: ${hrState.intValue}bpm (${hrZoneLabel(hrState.intValue)}) | 케이던스: ${cadenceState.intValue}rpm")
             if (ridePowerCount > 0 || rideHrCount > 0) {
                 appendLine("[이번 세션 누적] 평균파워: ${avgP}W (최대 ${rideMaxPower}W) | 평균심박: ${avgH}bpm (최대 ${rideMaxHr}bpm) | 평균효율(EF): $avgEf")
             }
@@ -224,6 +232,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             KkulvisNativeApp()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 앱이 다시 화면에 올라올 때(백그라운드 복귀 포함) 조용히 최신 데이터 자동 동기화
+        syncReportFromGitHub(silent = true)
     }
 
     private fun addLog(tag: String, message: String, color: Color = Color(0xFF94A3B8)) {
@@ -394,8 +408,72 @@ class MainActivity : ComponentActivity() {
                     val score = Regex("""([0-9]{2}\.[0-9])\s*점""").find(html)?.groupValues?.get(1) ?: "-"
 
                     val ghSnippet = try {
-                        URL("$baseUrl/unified_coaching_state.json?t=$ts").readText(Charsets.UTF_8).take(600)
+                        URL("$baseUrl/unified_coaching_state.json?t=$ts").readText(Charsets.UTF_8)
                     } catch (_: Exception) { "" }
+
+                    // unified_coaching_state.json 고급 지표 풀 파싱
+                    var loadFocusTxt = "저유산소/고유산소/무산소 데이터 대기 중"
+                    var weeklyTxt = "주간 TSS 데이터 대기 중"
+                    var monthlyTxt = "28일 평균 EF 대기 중"
+                    var eventTxt = "고성공룡나라 그란폰도 9.4% 업힐 대비"
+                    var jsonDate = dateMatch
+                    var jsonGrade = grade
+                    var jsonScore = score
+                    var jsonDebt = debt
+                    var jsonHrv = hrv
+                    var jsonRhr = rhr
+                    var jsonCtl = ctl
+                    var jsonAtl = atl
+                    var jsonTsb = tsb
+                    var jsonAcwr = acwr
+
+                    if (ghSnippet.isNotBlank()) {
+                        try {
+                            val root = JSONObject(ghSnippet)
+                            jsonDate = root.optString("as_of_date", dateMatch).ifBlank { dateMatch }
+                            val b = root.optJSONObject("baselines")
+                            val l1 = root.optJSONObject("layer1_daily")
+                            val l2 = root.optJSONObject("layer2_weekly")
+                            val l3 = root.optJSONObject("layer3_monthly")
+                            val l4 = root.optJSONObject("layer4_event_prep")
+                            val tb = root.optJSONObject("training_balance_latest")
+
+                            if (tb != null) {
+                                jsonCtl = tb.optDouble("ctl", ctl.toDoubleOrNull() ?: 30.2).toString()
+                                jsonAtl = tb.optDouble("atl", atl.toDoubleOrNull() ?: 30.5).toString()
+                                jsonTsb = tb.optDouble("tsb", tsb.toDoubleOrNull() ?: -0.3).toString()
+                                jsonAcwr = tb.optDouble("acwr", acwr.toDoubleOrNull() ?: 1.01).toString()
+                            }
+                            if (l1 != null) {
+                                jsonGrade = l1.optString("effective_grade", grade).ifBlank { grade }
+                                if (l1.has("effective_score") && !l1.isNull("effective_score")) {
+                                    jsonScore = l1.optDouble("effective_score").toString()
+                                }
+                                if (l1.has("sleep_debt_3d_hours") && !l1.isNull("sleep_debt_3d_hours")) {
+                                    jsonDebt = "${l1.optDouble("sleep_debt_3d_hours")}h"
+                                }
+                                if (l1.has("hrv_today") && !l1.isNull("hrv_today")) {
+                                    jsonHrv = "${l1.optDouble("hrv_today").toInt()}ms (7일 평균 ${l1.optDouble("hrv_7d_avg", 0.0)}ms)"
+                                }
+                                if (l1.has("rhr_today") && !l1.isNull("rhr_today")) {
+                                    jsonRhr = "${l1.optDouble("rhr_today").toInt()}bpm (7일 평균 ${l1.optDouble("rhr_7d_avg", 0.0)}bpm)"
+                                }
+                                val lf = l1.optJSONObject("load_focus_3")?.optJSONObject("ratios_pct")
+                                if (lf != null) {
+                                    loadFocusTxt = "저유산소 ${lf.optDouble("low_aerobic_pct")}% / 고유산소 ${lf.optDouble("high_aerobic_pct")}% / 무산소 ${lf.optDouble("anaerobic_pct")}%"
+                                }
+                            }
+                            if (l2 != null) {
+                                weeklyTxt = "7일 누적 ${l2.optDouble("tss_7d")} / 목표 ${l2.optDouble("weekly_target_tss")} TSS (${l2.optDouble("tss_achievement_pct")}%) | Monotony ${l2.optDouble("monotony_7d")} | Strain ${l2.optDouble("strain_7d")} | CTL 7일 변화 ${l2.optDouble("ctl_ramp_rate_7d")}"
+                            }
+                            if (l3 != null) {
+                                monthlyTxt = "28일 평균 EF ${l3.optDouble("ef_28d_avg")} | 28일 최고 NP ${l3.optDouble("peak_np_28d")}W"
+                            }
+                            if (l4 != null && b != null) {
+                                eventTxt = "D-${b.optInt("days_to_event", 106)} | 현재 체중 ${l4.optDouble("current_weight_kg")}kg (${l4.optDouble("current_wkg")} W/kg) → 목표 ${b.optDouble("target_weight_kg")}kg (${l4.optDouble("target_wkg")} W/kg) | ${l4.optString("course_summary")}"
+                            }
+                        } catch (_: Exception) {}
+                    }
 
                     // 백그라운드 CSV 전체 로드 → 최근 5회 상세 + 장기 성장 추세 계산
                     var recentRidesText = ""
@@ -441,14 +519,18 @@ class MainActivity : ComponentActivity() {
                     Triple(
                         true,
                         FullReportContext(
-                            date = dateMatch, ctl = ctl, atl = atl, tsb = tsb, acwr = acwr,
-                            sleepHours = sleep, sleepDebt = debt, hrv = hrv, rhr = rhr,
-                            readinessGrade = grade, readinessScore = score,
+                            date = jsonDate, ctl = jsonCtl, atl = jsonAtl, tsb = jsonTsb, acwr = jsonAcwr,
+                            sleepHours = sleep, sleepDebt = jsonDebt, hrv = jsonHrv, rhr = jsonRhr,
+                            readinessGrade = jsonGrade, readinessScore = jsonScore,
+                            loadFocusSummary = loadFocusTxt,
+                            weeklyLoadSummary = weeklyTxt,
+                            monthlyPhysioSummary = monthlyTxt,
+                            eventPrepSummary = eventTxt,
                             lastRideSummary = lastSummary,
                             recentRidesHistory = recentRidesText,
                             longTermTrendSummary = trendSummary
                         ),
-                        ghSnippet
+                        ghSnippet.take(600)
                     )
                 } catch (_: Exception) {
                     Triple(false, FullReportContext(), "")
@@ -725,6 +807,7 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 if (!isRiding) {
                                     resetCurrentRideStats()
+                                    syncReportFromGitHub(silent = true)
                                     isRidingState.value = true
                                     isPausedState.value = false
                                     lastBriefSec = elapsedSecState.intValue
@@ -1152,11 +1235,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun formatSec(sec: Int): String {
-        val h = sec / 3600
-        val m = (sec % 3600) / 60
-        val s = sec % 60
-        return if (h > 0) String.format("%02d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+    private fun hrZoneLabel(hr: Int): String {
+        if (hr <= 0) return "-"
+        return when {
+            hr < 119 -> "HRZ1 회복"
+            hr <= 131 -> "HRZ2 유산소"
+            hr <= 137 -> "HRZ3 템포"
+            hr <= 146 -> "HRZ4 역치"
+            else -> "HRZ5 최대"
+        }
     }
 
     override fun onDestroy() {
