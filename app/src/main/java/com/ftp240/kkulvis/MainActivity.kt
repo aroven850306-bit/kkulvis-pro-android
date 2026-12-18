@@ -490,6 +490,14 @@ class MainActivity : ComponentActivity() {
     }
 
     // 발화 문장이 의문문인지 평서문인지 판별
+    private fun classifyUtteranceType(text: String): String {
+        val trimmed = text.trim()
+        val isQuestion = trimmed.endsWith("?") ||
+            Regex("(까요|나요|인가요|건가요|할까|일까|어때|어떻게|얼마|몇|왜|뭐|무슨|어디|언제|괜찮아|맞아|좋을까|낮출까|올릴까)$").containsMatchIn(trimmed) ||
+            Regex("(질문|궁금|알려줘|말해줘|추천해줘)").containsMatchIn(trimmed)
+        return if (isQuestion) "의문문" else "평서문"
+    }
+
     // 핸즈프리 다회 호출 루프 (커스텀 호출어 지원 + "예! 후니훈." 응답 + 타임아웃 자동 재가동)
     private fun startHandsFreeWakeLoop() {
         cancelAllVoiceLoops()
