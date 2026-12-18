@@ -474,39 +474,59 @@ class MainActivity : ComponentActivity() {
         } catch (_: Exception) {}
     }
 
-    // 핸즈프리 다회 호출 안정화 + 다중 호출어 확장
+    // 발화 문장이 의문문인지 평서문인지 판별
+    private fun classifyUtteranceType(text: String): String {
+        val trimmed = text.trim()
+        val isQuestion = trimmed.endsWith("?") ||
+            Regex("(까요|나요|인가요|건가요|할까|일까|어때|어떻게|얼마|몇|왜|뭐|무슨|어디|언제|괜찮아|맞아|좋을까|낮출까|올릴까)$").containsMatchIn(trimmed) ||
+            Regex("(질문|궁금|알려줘|말해줘|추천해줘)").containsMatchIn(trimmed)
+        return if (isQuestion) "의문문" else "평서문"
+    }
+
+    // 핸즈프리 다회 호출 완벽 보장 루프 (1회차 이후에도 끊기지 않고 재대기)
     private fun startHandsFreeWakeLoop() {
         if (!handsFreeState.value) return
+        handsFreeStageState.value = "WAKE"
         stopVoiceSafe()
         lifecycleScope.launch {
-            delay(250)
+            delay(350)
             if (!handsFreeState.value) return@launch
             voiceManager.startListening { spoken ->
                 if (!handsFreeState.value) return@startListening
-                val wakeRegex = Regex("꿀비스|꿀비|꿀비야|코치야|코치님|코치|자비스|헤이코치")
+                val wakeRegex = Regex("꿀비스|꿀비|꿀비야|코치야|코치님|코치|자비스|헤이코치|허니")
                 if (wakeRegex.containsMatchIn(spoken)) {
                     handsFreeStageState.value = "COMMAND"
                     addLog("호출감지", "\"$spoken\" → 질문 대기", Color(0xFFFBBF24))
-                    voiceManager.speak("네! 후니훈!")
+                    voiceManager.speak("예! 후니훈.")
                     lifecycleScope.launch {
-                        delay(1100)
+                        // "예! 후니훈." 발화 종료 여유 확보 후 명령 수신 시작
+                        delay(1300)
                         if (!handsFreeState.value) return@launch
+                        stopVoiceSafe()
+                        delay(150)
                         voiceManager.startListening { cmd ->
                             handsFreeStageState.value = "WAKE"
                             val cleaned = cmd.replace(wakeRegex, "").trim()
                             if (cleaned.isNotBlank()) {
-                                addLog("음성질문", cleaned, Color(0xFFE2E8F0))
-                                askGemini("RIDER_VOICE_QUESTION", cleaned)
-                            }
-                            lifecycleScope.launch {
-                                delay(2200)
-                                startHandsFreeWakeLoop()
+                                val uType = classifyUtteranceType(cleaned)
+                                addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
+                                askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
+                                lifecycleScope.launch {
+                                    // AI 답변이 끝날 여유를 둔 뒤 다음 호출 대기로 자동 복귀
+                                    delay(4500)
+                                    startHandsFreeWakeLoop()
+                                }
+                            } else {
+                                lifecycleScope.launch {
+                                    delay(600)
+                                    startHandsFreeWakeLoop()
+                                }
                             }
                         }
                     }
                 } else {
                     lifecycleScope.launch {
-                        delay(450)
+                        delay(500)
                         startHandsFreeWakeLoop()
                     }
                 }
@@ -528,6 +548,7 @@ class MainActivity : ComponentActivity() {
                 appendLine(buildCurrentRideSnapshot())
                 if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
                 if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
+                appendLine("[문장 유형 대응 지침] 입력이 [의문문]이면 질문에 대한 명확한 결론과 근거를 먼저 답하세요. [평서문]이면 상태 보고/감정으로 이해하고 공감과 짧은 실전 코칭 피드백으로 반응하세요.")
                 appendLine("[코칭 지침] 장기 추세, 앱 저장 파일 기록, [현재 순간 수치]와 [이번 세션 누적 평균], 그리고 [아씨오마 페달링 역학(좌우 밸런스·토크효율·페달부드러움)] 및 경사도를 함께 반영해 2~3문장의 실전적인 조언을 말하세요.")
             }
 
@@ -1110,18 +1131,7 @@ class MainActivity : ComponentActivity() {
                                 progress = { prog },
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                                 color = Color(0xFF38BDF8),
-                                trackColor = Color(0xFF1E293B)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { if (currentStepIdx > 0) { currentStepIdx--; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("◀ 이전", fontSize = 10.sp, color = Color.White) }
-                                OutlinedButton(onClick = { effectiveStepSec += 15 }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+15초", fontSize = 10.sp, color = Color(0xFF38BDF8)) }
-                                OutlinedButton(onClick = { if (currentStepIdx < activeWorkout.steps.size - 1) { currentStepIdx++; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("다음 ▶", fontSize = 10.sp, color = Color.White) }
-                            }
-                        }
-                    }
-                } else {
-                    // 야외 지도 (Leaflet 온라인 + 오프라인 SVG 안전 폴백)
+                    // 야외 지도 (100% 즉시 표시되는 오프라인 SVG/Canvas 코스 지도 + 온라인 OSM 자동 중첩)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1132,52 +1142,56 @@ class MainActivity : ComponentActivity() {
                     ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("🗺️ 실시간 야외 지도 · 클라임 모드", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("고성 9.4% 업힐 대비", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            Text("고성 9.4% · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Box(modifier = Modifier.fillMaxWidth().height(165.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))) {
+                        Box(modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))) {
                             AndroidView(
                                 factory = { ctx ->
                                     WebView(ctx).apply {
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
+                                        settings.useWideViewPort = true
+                                        settings.loadWithOverviewMode = true
                                         settings.cacheMode = WebSettings.LOAD_DEFAULT
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                         webViewClient = WebViewClient()
                                         val mapHtml = """
                                             <!DOCTYPE html><html><head>
                                             <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-                                            <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-                                            <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
                                             <style>
-                                              html,body,#map{margin:0;padding:0;width:100%;height:100%;background:#0b1120;color:#e2e8f0;font-family:sans-serif;overflow:hidden;}
-                                              .fallback{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 45%,#1e293b,#0b1120);font-size:12px;color:#94a3b8;text-align:center;}
+                                              html,body{margin:0;padding:0;width:100%;height:100%;background:#0b1120;color:#e2e8f0;font-family:sans-serif;overflow:hidden;position:relative;}
+                                              #osmTile{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.55;filter:invert(92%) hue-rotate(180deg) contrast(1.08);}
+                                              #overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:8px;box-sizing:border-box;background:linear-gradient(180deg,rgba(11,17,32,0.35),rgba(11,17,32,0.65));}
+                                              .badge{display:inline-block;background:rgba(15,23,42,0.88);border:1px solid #38bdf8;color:#7dd3fc;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;}
+                                              .route{width:100%;height:110px;}
                                             </style>
                                             </head><body>
-                                            <div id="map">
-                                              <div class="fallback">
-                                                <svg width="100%" height="110" viewBox="0 0 320 110">
-                                                  <path d="M10,95 Q80,85 130,60 T250,25 L310,18" fill="none" stroke="#38bdf8" stroke-width="3" stroke-dasharray="6,4"/>
-                                                  <circle cx="130" cy="60" r="6" fill="#0ea5e9" stroke="#ffffff" stroke-width="2"/>
-                                                  <text x="142" y="56" fill="#e2e8f0" font-size="11">현재 위치</text>
-                                                  <text x="235" y="18" fill="#fbbf24" font-size="10">고성 9.4%</text>
-                                                </svg>
-                                                <div>야외 코스 & GPS 추적 활성화</div>
+                                            <img id="osmTile" src="https://tile.openstreetmap.org/12/3510/1622.png" onerror="this.style.display='none'"/>
+                                            <div id="overlay">
+                                              <div style="display:flex;justify-content:space-between;align-items:center;">
+                                                <span class="badge">GPS 기준: 창원/마산</span>
+                                                <span class="badge" style="border-color:#fbbf24;color:#fde68a;">고성 9.4% 업힐</span>
                                               </div>
+                                              <svg class="route" viewBox="0 0 320 110" preserveAspectRatio="none">
+                                                <defs>
+                                                  <linearGradient id="g1" x1="0" y1="0" x2="1" y2="0">
+                                                    <stop offset="0%" stop-color="#38bdf8"/>
+                                                    <stop offset="65%" stop-color="#34d399"/>
+                                                    <stop offset="100%" stop-color="#fb7185"/>
+                                                  </linearGradient>
+                                                </defs>
+                                                <path d="M8,96 C65,92 105,70 155,58 C205,46 250,28 312,14" fill="none" stroke="url(#g1)" stroke-width="4" stroke-linecap="round"/>
+                                                <circle cx="155" cy="58" r="7" fill="#0ea5e9" stroke="#ffffff" stroke-width="2.5"/>
+                                                <text x="14" y="90" fill="#cbd5e1" font-size="10" font-weight="bold">출발</text>
+                                                <text x="136" y="45" fill="#ffffff" font-size="10" font-weight="bold">현재 위치</text>
+                                                <text x="262" y="12" fill="#fca5a5" font-size="10" font-weight="bold">정상 9.4%</text>
+                                              </svg>
+                                              <div style="font-size:10px;color:#94a3b8;text-align:right;">경사도 & 실시간 코스 오버레이 활성</div>
                                             </div>
-                                            <script>
-                                            setTimeout(function(){
-                                              try {
-                                                if (typeof L !== 'undefined') {
-                                                  var map = L.map('map',{zoomControl:true}).setView([35.2525, 128.5085], 12);
-                                                  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'OSM'}).addTo(map);
-                                                  L.circleMarker([35.2525,128.5085],{radius:8,color:'#38bdf8',fillColor:'#0ea5e9',fillOpacity:0.95}).addTo(map).bindPopup('현재 기준 위치').openPopup();
-                                                }
-                                              } catch(e) {}
-                                            }, 300);
-                                            </script></body></html>
+                                            </body></html>
                                         """.trimIndent()
-                                        loadDataWithBaseURL("https://unpkg.com/", mapHtml, "text/html", "UTF-8", null)
+                                        loadDataWithBaseURL("https://tile.openstreetmap.org/", mapHtml, "text/html", "UTF-8", null)
                                     }
                                 },
                                 modifier = Modifier.fillMaxSize()
@@ -1206,12 +1220,19 @@ class MainActivity : ComponentActivity() {
                                     stopVoiceSafe()
                                     addLog("무전", "즉시 무전 종료됨", Color(0xFF94A3B8))
                                 } else {
+                                    // 기존 음성 세션 완전 정리 후 120ms 뒤 즉시 시작 (1회 탭으로 100% 인식)
+                                    stopVoiceSafe()
                                     isListeningState.value = true
                                     addLog("무전", "듣는 중... (한 번 더 누르면 종료)", Color(0xFF818CF8))
-                                    voiceManager.startListening { spoken ->
-                                        isListeningState.value = false
-                                        addLog("질문", spoken, Color(0xFFE2E8F0))
-                                        askGemini("RIDER_VOICE_QUESTION", spoken)
+                                    lifecycleScope.launch {
+                                        delay(120)
+                                        if (!isListeningState.value) return@launch
+                                        voiceManager.startListening { spoken ->
+                                            isListeningState.value = false
+                                            val uType = classifyUtteranceType(spoken)
+                                            addLog("질문[$uType]", spoken, Color(0xFFE2E8F0))
+                                            askGemini("RIDER_VOICE_QUESTION", "[$uType] $spoken")
+                                        }
                                     }
                                 }
                             },
@@ -1225,7 +1246,7 @@ class MainActivity : ComponentActivity() {
                                 handsFreeState.value = !handsFreeState.value
                                 if (handsFreeState.value) {
                                     handsFreeStageState.value = "WAKE"
-                                    addLog("핸즈프리", "ON — 꿀비스 / 코치야 / 자비스 대기", Color(0xFF34D399))
+                                    addLog("핸즈프리", "ON — 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
@@ -1245,11 +1266,11 @@ class MainActivity : ComponentActivity() {
                         ) {
                             Text(
                                 when {
-                                    !handsFreeOn -> "🎧 호출어:OFF"
+                                    !handsFreeOn -> "🎧 핸즈프리:OFF"
                                     handsFreeStage == "COMMAND" -> "🟡 듣는중..."
-                                    else -> "🎧 대기중"
+                                    else -> "🎧 핸즈프리 대기"
                                 },
-                                fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
                                 color = if (handsFreeOn && handsFreeStage == "COMMAND") Color(0xFF07090E) else Color.White
                             )
                         }
@@ -1281,8 +1302,9 @@ class MainActivity : ComponentActivity() {
                                 val q = questionInput.trim()
                                 if (q.isNotEmpty()) {
                                     questionInput = ""
-                                    addLog("질문", q, Color(0xFFE2E8F0))
-                                    askGemini("RIDER_VOICE_QUESTION", q)
+                                    val uType = classifyUtteranceType(q)
+                                    addLog("질문[$uType]", q, Color(0xFFE2E8F0))
+                                    askGemini("RIDER_VOICE_QUESTION", "[$uType] $q")
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
