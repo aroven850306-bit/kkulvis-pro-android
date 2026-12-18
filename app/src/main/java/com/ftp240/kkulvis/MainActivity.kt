@@ -1,6 +1,95 @@
-val lastRideSummary: String = "확인 중",
-        val recentRidesHistory: String = "",
-        val longTermTrendSummary: String = "추세 분석 대기 중"
+package com.ftp240.kkulvis
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.lifecycleScope
+import com.ftp240.kkulvis.ai.GeminiCoachEngine
+import com.ftp240.kkulvis.ble.BleSensorManager
+import com.ftp240.kkulvis.service.CoachingForegroundService
+import com.ftp240.kkulvis.voice.VoiceCoachManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.*
+
+// 워크아웃 & 코칭 데이터 모델
+data class WorkoutStep(val name: String, val durationSec: Int, val targetWatts: Int, val targetCadence: Int)
+data class WorkoutPlan(val id: String, val name: String, val isFreeRide: Boolean, val steps: List<WorkoutStep>)
+data class CoachLogItem(val minute: Int, val tag: String, val message: String, val tagColor: Color)
+
+data class SavedRideRecord(
+    val id: String,
+    val fileName: String,
+    val date: String,
+    val workout: String,
+    val durationMin: Int,
+    val avgPower: Int,
+    val maxPower: Int,
+    val avgHr: Int,
+    val maxHr: Int,
+    val avgCadence: Int,
+    val ef: String,
+    val lrBalance: String,
+    val te: String,
+    val ps: String,
+    val notes: String
+)
+
+// 계층 1 & 2: 리포트 풀 파싱(SSOT) + 장기 트렌드 분석 컨텍스트
+data class FullReportContext(
+    val date: String = "2026-12-18",
+    val ctl: String = "30.2",
+    val atl: String = "30.5",
+    val tsb: String = "-0.3",
+    val acwr: String = "1.01",
+    val sleepHours: String = "6.23h",
+    val sleepDebt: String = "-",
+    val hrv: String = "29ms",
+    val rhr: String = "50bpm",
+    val readinessGrade: String = "B",
+    val readinessScore: String = "-",
+    val loadFocusSummary: String = "확인 중",
+    val weeklyLoadSummary: String = "확인 중",
+    val monthlyPhysioSummary: String = "확인 중",
+    val eventPrepSummary: String = "D-106 · 고성 9.4% 업힐 대비",
+    val lastRideSummary: String = "확인 중",
+    val recentRidesHistory: String = "",
+    val longTermTrendSummary: String = "추세 분석 대기 중"
 ) {
     fun toHeaderSummary(): String =
         "$date · 피트니스 $ctl / 피로도 $atl / 밸런스 $tsb · 준비도 $readinessGrade"
@@ -22,24 +111,6 @@ val lastRideSummary: String = "확인 중",
         }
     }
 }
-
-data class SavedRideRecord(
-    val id: String,
-    val fileName: String,
-    val date: String,
-    val workout: String,
-    val durationMin: Int,
-    val avgPower: Int,
-    val maxPower: Int,
-    val avgHr: Int,
-    val maxHr: Int,
-    val avgCadence: Int,
-    val ef: String,
-    val lrBalance: String,
-    val te: String,
-    val ps: String,
-    val notes: String
-)
 
 class MainActivity : ComponentActivity() {
 
@@ -66,7 +137,7 @@ class MainActivity : ComponentActivity() {
     private var torqueEffState = mutableStateOf("74/71%")
     private var pedalSmoothState = mutableStateOf("21/21%")
 
-    // 현재 라이딩 실시간 누적 통계 (순간 + 누적 코칭 반영용)
+    // 현재 라이딩 실시간 누적 통계
     private var ridePowerSum = 0L
     private var ridePowerCount = 0
     private var rideHrSum = 0L
@@ -80,7 +151,7 @@ class MainActivity : ComponentActivity() {
     private var activeWorkoutNameForAi = "자유 주행"
     private var activeStepNameForAi = "대기 중"
 
-    // 개별 저장된 라이딩 파일 목록 (앱 내부 저장소 + 삭제/백그라운드 활용)
+    // 개별 저장된 라이딩 파일 목록
     private val savedRideRecords = mutableStateListOf<SavedRideRecord>()
 
     private fun resetCurrentRideStats() {
@@ -161,9 +232,9 @@ class MainActivity : ComponentActivity() {
     private var handsFreeRestartCount = 0
 
     private var customApiKeyState = mutableStateOf("")
-    // API 키는 한 번 저장하면 변경 전까지 활성 유지: UNSET | ACTIVE | ERROR
+    // API 키는 한 번 저장하면 변경 전까지 활성 유지: UNSET | TESTING | ACTIVE | ERROR | SAVED_UNVERIFIED
     private var geminiApiStatusState = mutableStateOf("UNSET")
-    private var geminiApiDetailState = mutableStateOf("미설정")
+    private var geminiApiDetailState = mutableStateOf("미검증")
     private var selectedToneState = mutableStateOf("담백함")
     private var briefIntervalSecState = mutableIntStateOf(300)
     private val coachLogs = mutableStateListOf<CoachLogItem>()
@@ -178,7 +249,6 @@ class MainActivity : ComponentActivity() {
         val savedKey = prefs.getString("gemini_api_key", "") ?: ""
         customApiKeyState.value = savedKey.ifBlank { BuildConfig.GEMINI_API_KEY }
         if (customApiKeyState.value.isNotBlank()) {
-            // 한 번 넣어둔 API 키는 변경 전까지 활성 상태로 유지
             geminiApiStatusState.value = "ACTIVE"
             geminiApiDetailState.value = "활성 (저장된 키 유지)"
         }
@@ -206,7 +276,6 @@ class MainActivity : ComponentActivity() {
                             cadenceState.intValue = 88
                         }
                     }
-                    // 파워 기반 페달링 역학 근사 업데이트(실제 센서 스트림 미수신 시 안전 폴백)
                     val lBal = (51 + ((pwr - 150) / 40).coerceIn(-2, 2))
                     leftBalanceState.intValue = lBal
                     rightBalanceState.intValue = 100 - lBal
@@ -233,7 +302,7 @@ class MainActivity : ComponentActivity() {
         coachLogs.add(0, CoachLogItem(min, tag, message, color))
     }
 
-    private fun ridesDir() = java.io.File(filesDir, "rides").apply { if (!exists()) mkdirs() }
+    private fun ridesDir() = File(filesDir, "rides").apply { if (!exists()) mkdirs() }
 
     private fun loadRideFilesFromStorage() {
         savedRideRecords.clear()
@@ -268,7 +337,7 @@ class MainActivity : ComponentActivity() {
 
     private fun deleteRideFile(record: SavedRideRecord) {
         try {
-            val f = java.io.File(ridesDir(), record.fileName)
+            val f = File(ridesDir(), record.fileName)
             if (f.exists()) f.delete()
         } catch (_: Exception) {}
         savedRideRecords.removeAll { it.fileName == record.fileName }
@@ -276,7 +345,6 @@ class MainActivity : ComponentActivity() {
         addLog("파일삭제", "${record.fileName} 삭제 완료", Color(0xFFFB7185))
     }
 
-    // 5회 제한이 아닌 "전체 흐름에 따른 연속 성장 메모리" 요약
     private fun loadStructuredMemoryText(): String {
         val archiveRaw = prefs.getString("ride_memory_archive", "") ?: ""
         val archiveLines = if (archiveRaw.isBlank()) emptyList() else archiveRaw.lines().filter { it.isNotBlank() }
@@ -288,21 +356,24 @@ class MainActivity : ComponentActivity() {
         val meanP = if (allAvgP.isNotEmpty()) "${allAvgP.average().toInt()}W" else "-"
         val meanEf = if (allEf.isNotEmpty()) String.format(Locale.US, "%.2f", allEf.average()) else "-"
         val latest = savedRideRecords.firstOrNull()
-        val earliest = savedRideRecords.lastOrNull() ?: archiveLines.lastOrNull()
-        val spanText = if (latest != null && earliest is SavedRideRecord) {
-            "${earliest.date.take(10)} ~ ${latest.date.take(10)}"
-        } else "누적 흐름"
+        val earliestRecord = savedRideRecords.lastOrNull()
+        val spanText = when {
+            latest != null && earliestRecord != null -> "${earliestRecord.date.take(10)} ~ ${latest.date.take(10)}"
+            latest != null -> latest.date.take(10)
+            else -> "아카이브 누적"
+        }
 
         return buildString {
             appendLine("누적 파일 ${savedRideRecords.size}개 (아카이브 ${archiveLines.size}건) · 기간: $spanText")
             appendLine("전체 평균 파워: $meanP · 평균 효율(EF): $meanEf")
             if (latest != null) {
                 append("최근 흐름: ${latest.date} ${latest.durationMin}분 ${latest.avgPower}W/${latest.avgHr}bpm L/R ${latest.lrBalance} (${latest.notes.take(80)})")
+            } else if (archiveLines.isNotEmpty()) {
+                append("최근 아카이브: ${archiveLines.last().take(120)}")
             }
         }.trim()
     }
 
-    // 라이딩 종료 시 개별 파일(.json) 저장 + 전체 성장 아카이브 갱신
     private fun saveRideToLongTermMemory() {
         val sdf = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).apply {
             timeZone = TimeZone.getTimeZone("Asia/Seoul")
@@ -341,10 +412,9 @@ class MainActivity : ComponentActivity() {
         }
 
         try {
-            java.io.File(ridesDir(), fileName).writeText(entry.toString(2), Charsets.UTF_8)
+            File(ridesDir(), fileName).writeText(entry.toString(2), Charsets.UTF_8)
         } catch (_: Exception) {}
 
-        // 전체 성장 흐름 아카이브 1줄 추가(삭제 없이 전체 추세 보존)
         val archiveBuilder = StringBuilder(prefs.getString("ride_memory_archive", "") ?: "")
         val line = "[$dateStr] $activeWorkoutNameForAi ${durMin}분 | avg ${avgP}W/${avgH}bpm EF $efVal L/R $lrStr | ${keyDialogue.take(100)}"
         if (archiveBuilder.isNotEmpty()) archiveBuilder.append('\n')
@@ -381,7 +451,6 @@ class MainActivity : ComponentActivity() {
                 geminiApiDetailState.value = "활성 (Gemini 응답 확인됨)"
                 if (!silent) addLog("API", "Gemini API 활성 확인 완료", Color(0xFF34D399))
             } else {
-                // 한 번 저장된 키는 변경 전까지 활성 유지 표시하되 경고 로그 남김
                 geminiApiStatusState.value = "ACTIVE"
                 geminiApiDetailState.value = "활성 유지 (최근 핑 지연·키 확인 권장)"
                 if (!silent) addLog("API", "핑 응답 지연 — 키·할당량 점검 권장", Color(0xFFFBBF24))
@@ -466,7 +535,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // 선제적 추론 코칭: 장기 추세 + 현재 리포트 SSOT + 개별 라이딩 파일 백데이터 + 실시간/누적 주행 + 페달링 역학
     private fun askGemini(eventType: String, detail: String) {
         sessionMemory.add("Q($eventType): $detail")
         if (sessionMemory.size > 16) sessionMemory.removeAt(0)
@@ -498,7 +566,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // 1. latest_daily_report.html 풀 파싱 + 2. unified_coaching_state.json + 3. unified_daily_metrics.csv 장기 추세 분석
     private fun syncReportFromGitHub(silent: Boolean = false) {
         syncStatusState.value = "SYNCING"
         lifecycleScope.launch {
@@ -771,6 +838,140 @@ class MainActivity : ComponentActivity() {
                         cadenceState.intValue,
                         slopePctState.floatValue
                     )
+
+                    if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
+                        val step = activeWorkout.steps[currentStepIdx]
+                        if (powerState.intValue >= (step.targetWatts * 0.85).toInt() || isSimulating) {
+                            effectiveStepSec++
+                        }
+                        if (effectiveStepSec >= step.durationSec && currentStepIdx < activeWorkout.steps.size - 1) {
+                            currentStepIdx++
+                            effectiveStepSec = 0
+                            askGemini("BLOCK_START", "${activeWorkout.steps[currentStepIdx].name} 시작")
+                        }
+                    }
+                    if (elapsedSecState.intValue - lastBriefSec >= briefIntervalSecState.intValue) {
+                        lastBriefSec = elapsedSecState.intValue
+                        askGemini("PERIODIC_BRIEFING", "${elapsedSecState.intValue / 60}분 정기 브리핑")
+                    }
+                }
+                delay(1000)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF07090E))
+                .padding(horizontal = 10.dp, vertical = 10.dp)
+        ) {
+            // 상단 헤더 카드
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0F1420))
+                    .border(1.dp, Color(0xFF0284C7).copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🍯🤖 꿀비스 Pro", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF7E22CE).copy(alpha = 0.3f))
+                                .border(1.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Native v7.2", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    val (syncLabel, syncColor, syncBg) = when (syncStatus) {
+                        "CONNECTED" -> Triple("🟢 동기화 연결됨", Color(0xFF6EE7B7), Color(0xFF065F46))
+                        "SYNCING" -> Triple("⏳ 동기화 중...", Color(0xFFFDE68A), Color(0xFF78350F))
+                        else -> Triple("🔴 미연결", Color(0xFFFCA5A5), Color(0xFF7F1D1D))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(syncBg.copy(alpha = 0.65f))
+                            .border(1.dp, syncColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                            .clickable { syncReportFromGitHub(silent = false) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(syncLabel, color = syncColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("🇰🇷 $kstText", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "✅ ${rc.toHeaderSummary()} | ${rc.longTermTrendSummary}",
+                    color = if (syncStatus == "CONNECTED") Color(0xFF34D399) else Color(0xFFFBBF24),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 3대 통합 내비게이션 탭
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("🏠 실내 코칭", "🗺️ 야외 상태", "⚙️ 센서 & 설정").forEachIndexed { idx, label ->
+                    val active = selectedTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Color(0xFF0EA5E9).copy(alpha = 0.2f) else Color(0xFF0F172A))
+                            .border(1.dp, if (active) Color(0xFF38BDF8) else Color(0xFF334155), RoundedCornerShape(12.dp))
+                            .clickable { selectedTab = idx }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (active) Color.White else Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            if (selectedTab != 2) {
+                // 실시간 4분할 계기판 + 아씨오마 페달링 역학 바
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF0F1420))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        val sensorLive = powerConnected || hrConnected || cadenceConnected || power > 0 || hr > 0
+                        val dashTitle = when {
+                            isRiding && !isPaused -> if (selectedTab == 0) "📊 실시간 실내 계기판 (주행 중)" else "⛰️ 실시간 야외 계기판 (주행 중)"
+                            isRiding && isPaused -> "⏸️ 일시정지됨"
+                            sensorLive -> "🟢 센서 실시간 수신 중 (시작 전)"
+                            else -> if (selectedTab == 0) "📊 실시간 실내 계기판 (대기)" else "⛰️ 실시간 야외 계기판 (대기)"
+                        }
+                        Text(dashTitle, color = if (sensorLive && !isRiding) Color(0xFF34D399) else Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "📡 센서 연결",
+                                color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0EA5E9).copy(alpha = 0.15f))
+                                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable { showBlePopup = true }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
                             Text(formatSec(elapsedSec), color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Black)
                         }
                     }
@@ -787,7 +988,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    // 실내/야외 공통: 아씨오마 페달링 역학 바
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1193,6 +1393,9 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("📁 앱 저장 라이딩 파일 관리 (${savedRideRecords.size}개)", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        Button(onClick = { syncReportFromGitHub(silent = false) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4F46E5)), modifier = Modifier.fillMaxWidth()) {
+                            Text("🔄 GitHub 3계층 데이터 전체 동기화")
+                        }
                     }
                 }
             }
