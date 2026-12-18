@@ -1131,6 +1131,17 @@ class MainActivity : ComponentActivity() {
                                 progress = { prog },
                                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
                                 color = Color(0xFF38BDF8),
+                                trackColor = Color(0xFF1E293B)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedButton(onClick = { if (currentStepIdx > 0) { currentStepIdx--; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("◀ 이전", fontSize = 10.sp, color = Color.White) }
+                                OutlinedButton(onClick = { effectiveStepSec += 15 }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+15초", fontSize = 10.sp, color = Color(0xFF38BDF8)) }
+                                OutlinedButton(onClick = { if (currentStepIdx < activeWorkout.steps.size - 1) { currentStepIdx++; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("다음 ▶", fontSize = 10.sp, color = Color.White) }
+                            }
+                        }
+                    }
+                } else {
                     // 야외 지도 (100% 즉시 표시되는 오프라인 SVG/Canvas 코스 지도 + 온라인 OSM 자동 중첩)
                     Column(
                         modifier = Modifier
