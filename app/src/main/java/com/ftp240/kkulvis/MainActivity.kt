@@ -286,7 +286,6 @@ class MainActivity : ComponentActivity() {
                     lastValidPowerMs = now
                     powerState.intValue = pwr
                     powerConnectedState.value = true
-                    // 아씨오마는 0x1818 패킷으로 케이던스도 동시 송출하므로 별도 88 고정값 미사용
                     if (assiomaAutoCadenceState.value) {
                         cadenceConnectedState.value = true
                     }
@@ -296,6 +295,19 @@ class MainActivity : ComponentActivity() {
                 } else {
                     powerState.intValue = 0
                 }
+            },
+            onCadence = { rpm ->
+                val now = System.currentTimeMillis()
+                if (rpm > 0) {
+                    lastValidCadenceMs = now
+                    cadenceState.intValue = rpm
+                    cadenceConnectedState.value = true
+                } else if (now - lastValidCadenceMs > 3000L) {
+                    cadenceState.intValue = 0
+                }
+            },
+            onBalanceLeft = { leftPct ->
+                balanceLeftState.doubleValue = leftPct
             }
         )
 
@@ -1800,6 +1812,154 @@ class MainActivity : ComponentActivity() {
                     }) { Text("저장 및 활성화") }
                 },
                 dismissButton = { TextButton(onClick = { showApiDialog = false }) { Text("취소") } }
+            )
+        }
+
+        // 개별 라이딩 파일 목록 열람/삭제 팝업
+        if (showRideFilesDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showRideFilesDialog = false
+                    selectedRideFile = null
+                },
+                containerColor = Color(0xFF0F172A),
+                title = {
+                    Text(
+                        "📁 저장된 라이딩 파일 (${rideFileList.size}개)",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                },
+                text = {
+                    if (rideFileList.isEmpty()) {
+                        Text(
+                            "저장된 라이딩 파일이 없습니다.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(rideFileList, key = { it.fileName }) { record ->
+                                val balR = 100.0 - record.balanceLeft
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF1E293B))
+                                        .clickable { selectedRideFile = record }
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                record.date,
+                                                color = Color(0xFF7DD3FC),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "${record.workout} · ${record.durationMin}분",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                deleteRideFile(record.fileName)
+                                                if (selectedRideFile?.fileName == record.fileName) {
+                                                    selectedRideFile = null
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("삭제", color = Color(0xFFFB7185), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Text(
+                                        "평균 ${record.avgPower}W (최대 ${record.maxPower}W) · 심박 ${record.avgHr}bpm · EF ${record.ef}",
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 10.sp
+                                    )
+                                    Text(
+                                        "밸런스 ${String.format(Locale.US, "%.1f:%.1f", record.balanceLeft, balR)} · TE ${record.teLeft}% · PS ${record.psLeft}%",
+                                        color = Color(0xFF34D399),
+                                        fontSize = 10.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showRideFilesDialog = false
+                        selectedRideFile = null
+                    }) {
+                        Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        // 개별 라이딩 파일 상세 내용 보기 팝업
+        selectedRideFile?.let { record ->
+            val balR = 100.0 - record.balanceLeft
+            AlertDialog(
+                onDismissRequest = { selectedRideFile = null },
+                containerColor = Color(0xFF0F172A),
+                title = {
+                    Text(
+                        "📄 ${record.date}",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("워크아웃: ${record.workout}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("파일명: ${record.fileName}", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                        Text("주행 시간: ${record.durationMin}분", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                        Text("파워: 평균 ${record.avgPower}W / 최대 ${record.maxPower}W", color = Color(0xFF38BDF8), fontSize = 11.sp)
+                        Text("심박: 평균 ${record.avgHr}bpm / 최대 ${record.maxHr}bpm", color = Color(0xFFFB7185), fontSize = 11.sp)
+                        Text("효율(EF): ${record.ef}", color = Color(0xFF34D399), fontSize = 11.sp)
+                        Text(
+                            "페달링: L/R ${String.format(Locale.US, "%.1f:%.1f", record.balanceLeft, balR)} · TE ${record.teLeft}% · PS ${record.psLeft}%",
+                            color = Color(0xFFFBBF24),
+                            fontSize = 11.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text("대화/메모 기록", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(record.notes, color = Color(0xFFE2E8F0), fontSize = 11.sp)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { selectedRideFile = null }) {
+                        Text("확인", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = {
+                        deleteRideFile(record.fileName)
+                        selectedRideFile = null
+                    }) {
+                        Text("이 파일 삭제", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                    }
+                }
             )
         }
     }
