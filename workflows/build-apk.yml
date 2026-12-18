@@ -26,6 +26,8 @@ jobs:
         run: chmod +x gradlew || true
 
       - name: Build Debug APK
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: gradle assembleDebug --no-daemon
 
       - name: Upload APK Artifact
