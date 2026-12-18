@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -119,6 +121,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var bleManager: BleSensorManager
     private lateinit var voiceManager: VoiceCoachManager
     private lateinit var aiEngine: GeminiCoachEngine
+    private var cpuWakeLock: PowerManager.WakeLock? = null
 
     private val prefs by lazy { getSharedPreferences("kkulvis_prefs", Context.MODE_PRIVATE) }
     private val ridesDir by lazy {
@@ -225,11 +228,13 @@ class MainActivity : ComponentActivity() {
     private var unifiedGrowthSummaryState = mutableStateOf("통합 성장 흐름 분석 중...")
     private var githubHistoryState = mutableStateOf("")
 
-    // BLE 센서 개별 연결 상태
+    // BLE 센서 개별 연결 상태 (아씨오마 파워 / 케이던스 각각 독립 센서로 취급)
     private var hrConnectedState = mutableStateOf(false)
     private var powerConnectedState = mutableStateOf(false)
     private var cadenceConnectedState = mutableStateOf(false)
-    private var assiomaAutoCadenceState = mutableStateOf(true)
+    private var assiomaAutoCadenceState = mutableStateOf(false)
+    // 보고서에서 자동 파싱된 오늘의 워크아웃
+    private var syncedReportWorkoutState = mutableStateOf<WorkoutPlan?>(null)
     // 파워 깜빡임(0W/패킷 드롭) 방지용 마지막 유효 수신 시각 및 값
     private var lastValidPowerMs = 0L
     private var lastValidPowerValue = 0
@@ -255,6 +260,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 앱이 켜져 있는 동안에는 화면이 꺼지지 않도록 유지
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val savedKey = prefs.getString("gemini_api_key", "") ?: ""
         customApiKeyState.value = savedKey.ifBlank { BuildConfig.GEMINI_API_KEY }
@@ -286,9 +294,6 @@ class MainActivity : ComponentActivity() {
                     lastValidPowerMs = now
                     powerState.intValue = pwr
                     powerConnectedState.value = true
-                    if (assiomaAutoCadenceState.value) {
-                        cadenceConnectedState.value = true
-                    }
                 } else if (now - lastValidPowerMs <= 3000L && lastValidPowerValue > 0) {
                     // 패킷이 순간적으로 0으로 튀거나 지연될 때(3초 이내) 직전 유효 파워 유지
                     powerState.intValue = lastValidPowerValue
@@ -311,7 +316,7 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        addLog("시스템", "꿀비스 Pro v8.2 (Canvas 야외지도 + 커스텀 호출어 + 실내 전용 워크아웃)", Color(0xFF38BDF8))
+        addLog("시스템", "꿀비스 Pro v8.3 (화면유지 + WakeLock + 보고서 워크아웃 자동연동 + 독립센서)", Color(0xFF38BDF8))
         syncReportFromGitHub(silent = true)
         requestEssentialPermissions()
 
@@ -477,7 +482,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun acquireCpuWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kkulvis:CoachingWakeLock").apply {
+                setReferenceCounted(false)
+                acquire(6 * 60 * 60 * 1000L) // 최대 6시간 유지
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseCpuWakeLock() {
+        try {
+            if (cpuWakeLock?.isHeld == true) cpuWakeLock?.release()
+        } catch (_: Exception) {}
+        cpuWakeLock = null
+    }
+
     private fun startForegroundCoachingService() {
+        acquireCpuWakeLock()
         val intent = Intent(this, CoachingForegroundService::class.java).apply {
             action = CoachingForegroundService.ACTION_START
         }
@@ -486,6 +510,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopForegroundCoachingService() {
+        if (!handsFreeState.value) releaseCpuWakeLock()
         val intent = Intent(this, CoachingForegroundService::class.java).apply {
             action = CoachingForegroundService.ACTION_STOP
         }
@@ -522,26 +547,26 @@ class MainActivity : ComponentActivity() {
     private fun tonePersonaInstruction(tone: String): String = when (tone) {
         "수다형" -> """
             [페르소나: 수다형 절친 코치]
-            - 텐션이 높고 다정하며, 친한 동네 형·누나처럼 편하게 반말/해요체를 섞어 수다 떨듯 말하세요.
-            - 수치 하나를 말할 때도 공감·칭찬·유머·응원을 듬뿍 담아 3~4문장으로 풍성하게 이야기하세요.
-            - "오! 좋다 좋다!", "진짜 잘 타고 있는데?", "내가 딱 보니까 말이야" 같은 생생한 구어체 리액션을 적극 쓰세요.
+- 텐션이 높고 다정하며, 친한 동네 형·누나처럼 편하게 반말/해요체를 섞어 수다 떨듯 말하세요.
+- 수치 하나를 말할 때도 공감·칭찬·유머·응원을 듬뿍 담아 3~4문장으로 풍성하게 이야기하세요.
+- "오! 좋다 좋다!", "진짜 잘 타고 있는데?", "내가 딱 보니까 말이야" 같은 생생한 구어체 리액션을 적극 쓰세요.
         """.trimIndent()
         "완벽주의" -> """
             [페르소나: 완벽주의 데이터 엔지니어 코치]
-            - 감탄사나 빈말 칭찬을 일절 빼고, 냉정하고 정밀한 분석가 어조(합쇼체/단호한 합니다체)를 유지하세요.
-            - 목표 대비 오차(W, bpm, rpm, L/R 밸런스, TE/PS)를 숫자로 정확히 짚고, 즉시 교정해야 할 실행 지침 1~2가지를 명령형으로 제시하세요.
-            - 기준치에서 1%라도 벗어나면 타협 없이 교정을 요구하세요.
+- 감탄사나 빈말 칭찬을 일절 빼고, 냉정하고 정밀한 분석가 어조(합쇼체/단호한 합니다체)를 유지하세요.
+- 목표 대비 오차(W, bpm, rpm, L/R 밸런스, TE/PS)를 숫자로 정확히 짚고, 즉시 교정해야 할 실행 지침 1~2가지를 명령형으로 제시하세요.
+- 기준치에서 1%라도 벗어나면 타협 없이 교정을 요구하세요.
         """.trimIndent()
         "다혈질" -> """
             [페르소나: 다혈질 열혈 감독]
-            - 호탕하고 거친 열혈 감독처럼 강렬하고 직설적인 반말·명령조("야!", "정신 차려!", "밟아!", "지금 빼지 마!")로 몰아붙이세요.
-            - 핑계나 어설픈 페이싱은 불호령으로 끊어버리고, 잘 탈 때는 "그래, 바로 그거야! 찢어버려!"처럼 화끈하게 소리치세요.
-            - 짧고 강렬한 2~3문장으로 심장을 뛰게 만드세요. (단, 인격 모독이나 욕설은 금지)
+- 호탕하고 거친 열혈 감독처럼 강렬하고 직설적인 반말·명령조("야!", "정신 차려!", "밟아!", "지금 빼지 마!")로 몰아붙이세요.
+- 핑계나 어설픈 페이싱은 불호령으로 끊어버리고, 잘 탈 때는 "그래, 바로 그거야! 찢어버려!"처럼 화끈하게 소리치세요.
+- 짧고 강렬한 2~3문장으로 심장을 뛰게 만드세요. (단, 인격 모독이나 욕설은 금지)
         """.trimIndent()
         else -> """
             [페르소나: 담백한 팀 카(Team Car) 전담 코치]
-            - 이모지·감탄사·과장된 표현을 모두 빼고, 무전기 너머 팀 카에서 들리는 듯 차분하고 간결한 2문장 구어체(해요체/합니다체)로 답하세요.
-            - 현재 상태의 핵심 결론과 다음 행동 1가지만 깔끔하게 전달하세요.
+- 이모지·감탄사·과장된 표현을 모두 빼고, 무전기 너머 팀 카에서 들리는 듯 차분하고 간결한 2문장 구어체(해요체/합니다체)로 답하세요.
+- 현재 상태의 핵심 결론과 다음 행동 1가지만 깔끔하게 전달하세요.
         """.trimIndent()
     }
 
@@ -549,6 +574,7 @@ class MainActivity : ComponentActivity() {
     private fun startHandsFreeWakeLoop() {
         cancelAllVoiceLoops()
         if (!handsFreeState.value) return
+        acquireCpuWakeLock()
         handsFreeStageState.value = "WAKE"
         handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
             delay(800)
@@ -688,6 +714,7 @@ class MainActivity : ComponentActivity() {
                     var jsonAtl = atl
                     var jsonTsb = tsb
                     var jsonAcwr = acwr
+                    var parsedWorkoutPlan: WorkoutPlan? = null
 
                     if (ghSnippet.isNotBlank()) {
                         try {
@@ -734,7 +761,49 @@ class MainActivity : ComponentActivity() {
                             if (l4 != null && b != null) {
                                 eventTxt = "D-${b.optInt("days_to_event", 106)} | 현재 체중 ${l4.optDouble("current_weight_kg")}kg (${l4.optDouble("current_wkg")} W/kg) → 목표 ${b.optDouble("target_weight_kg")}kg (${l4.optDouble("target_wkg")} W/kg)"
                             }
+
+                            // 오늘 보고서에 포함된 워크아웃 블록 자동 추출
+                            val todayWo = l1?.optJSONObject("today_workout") ?: root.optJSONObject("today_workout")
+                            val blocksArr = todayWo?.optJSONArray("blocks") ?: todayWo?.optJSONArray("steps")
+                            if (todayWo != null && blocksArr != null && blocksArr.length() > 0) {
+                                val stepList = mutableListOf<WorkoutStep>()
+                                for (i in 0 until blocksArr.length()) {
+                                    val blk = blocksArr.optJSONObject(i) ?: continue
+                                    val bName = blk.optString("name", "블록 ${i + 1}")
+                                    val bDur = blk.optInt("duration_sec", blk.optInt("duration_min", 5) * 60)
+                                    val bWatts = blk.optInt("target_watts", 130)
+                                    val bCad = blk.optInt("target_cadence", 88)
+                                    stepList.add(WorkoutStep(bName, bDur.coerceAtLeast(30), bWatts, bCad))
+                                }
+                                if (stepList.isNotEmpty()) {
+                                    val woTitle = todayWo.optString("name", "오늘의 보고서 워크아웃")
+                                    parsedWorkoutPlan = WorkoutPlan("report_today", "📄 [보고서 연동] $woTitle", false, stepList)
+                                }
+                            }
                         } catch (_: Exception) {}
+                    }
+
+                    // JSON에 블록이 없으면 HTML 본문에서 당일 워크아웃 제목/블록 간단 보조 파싱
+                    if (parsedWorkoutPlan == null) {
+                        val todayWoMatch = Regex("""오늘의\s*워크아웃[^<]*[:：]\s*([^<\n]+)""").find(html)?.groupValues?.get(1)?.trim()
+                        if (!todayWoMatch.isNullOrBlank()) {
+                            parsedWorkoutPlan = WorkoutPlan(
+                                id = "report_html_today",
+                                name = "📄 [보고서 연동] $todayWoMatch",
+                                isFreeRide = false,
+                                steps = listOf(
+                                    WorkoutStep("1단계 워밍업", 600, 120, 88),
+                                    WorkoutStep("2단계 메인 세트 ($todayWoMatch)", 1800, 185, 90),
+                                    WorkoutStep("3단계 쿨다운", 480, 100, 85)
+                                )
+                            )
+                        }
+                    }
+
+                    if (parsedWorkoutPlan != null) {
+                        withContext(Dispatchers.Main) {
+                            syncedReportWorkoutState.value = parsedWorkoutPlan
+                        }
                     }
 
                     var recentRidesText = ""
@@ -860,7 +929,11 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     fun KkulvisNativeApp() {
-        val workouts = remember { buildWorkouts() }
+        val reportWorkout by syncedReportWorkoutState
+        val workouts = remember(reportWorkout) {
+            val defaults = buildWorkouts()
+            if (reportWorkout != null) listOf(reportWorkout!!) + defaults else defaults
+        }
         var selectedTab by remember { mutableIntStateOf(0) }
         var selectedWorkoutIdx by remember { mutableIntStateOf(0) }
         var showWorkoutMenu by remember { mutableStateOf(false) }
@@ -878,7 +951,7 @@ class MainActivity : ComponentActivity() {
         var showApiDialog by remember { mutableStateOf(false) }
         var wakeWordInput by remember { mutableStateOf(wakeWordState.value) }
 
-        val activeWorkout = workouts[selectedWorkoutIdx]
+        val activeWorkout = workouts[selectedWorkoutIdx.coerceIn(0, workouts.lastIndex)]
         val power by powerState
         val hr by hrState
         val cadence by cadenceState
@@ -979,7 +1052,7 @@ class MainActivity : ComponentActivity() {
                                 .border(1.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(50))
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text("Native v8.2", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Native v8.3", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     val (syncLabel, syncColor, syncBg) = when (syncStatus) {
@@ -1105,7 +1178,7 @@ class MainActivity : ComponentActivity() {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         MetricBox("⚡ 파워", if (power > 0) "$power" else "--", zoneLabel(power), Color(0xFF38BDF8), Modifier.weight(1f))
                         MetricBox("❤️ 심박", if (hr > 0) "$hr" else "--", if (hr > 0) "${(hr * 100 / 147)}%" else "--%", Color(0xFFFB7185), Modifier.weight(1f))
-                        MetricBox("🔄 케이던스", if (cadence > 0) "$cadence" else "--", if (powerConnected && assiomaAutoCad) "연동" else "rpm", Color(0xFFFBBF24), Modifier.weight(1f))
+                        MetricBox("🔄 케이던스", if (cadence > 0) "$cadence" else "--", if (cadenceConnected) "실시간" else "rpm", Color(0xFFFBBF24), Modifier.weight(1f))
                         if (selectedTab == 1) {
                             val gColor = when {
                                 gradePct >= 7.0 -> Color(0xFFFB7185)
@@ -1469,6 +1542,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     handsFreeStageState.value = "WAKE"
                                     cancelAllVoiceLoops()
+                                    if (!isRidingState.value) releaseCpuWakeLock()
                                     addLog("핸즈프리", "OFF", Color(0xFF94A3B8))
                                 }
                             },
@@ -2012,6 +2086,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        releaseCpuWakeLock()
         voiceManager.release()
         super.onDestroy()
     }
