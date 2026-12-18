@@ -504,20 +504,22 @@ class MainActivity : ComponentActivity() {
         if (!handsFreeState.value) return
         handsFreeStageState.value = "WAKE"
         handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
-            delay(500)
+            delay(800)
             while (handsFreeState.value) {
                 handsFreeStageState.value = "WAKE"
                 var gotCallback = false
                 var spokenText = ""
                 voiceManager.startListening { spoken ->
-                    spokenText = spoken
-                    gotCallback = true
+                    if (!gotCallback) {
+                        spokenText = spoken
+                        gotCallback = true
+                    }
                 }
-                // 콜백이 안 와도 영원히 멈추지 않도록 최대 6초 감시
+                // 콜백이 안 와도 영원히 멈추지 않도록 최대 8초 감시
                 var waitedMs = 0
-                while (!gotCallback && waitedMs < 6000 && handsFreeState.value) {
-                    delay(150)
-                    waitedMs += 150
+                while (!gotCallback && waitedMs < 8000 && handsFreeState.value) {
+                    delay(200)
+                    waitedMs += 200
                 }
                 if (!handsFreeState.value) break
 
@@ -526,22 +528,24 @@ class MainActivity : ComponentActivity() {
                 if (gotCallback && spokenText.isNotBlank() && wakeRegex.containsMatchIn(spokenText)) {
                     handsFreeStageState.value = "COMMAND"
                     addLog("호출감지", "\"$spokenText\" → 질문 대기", Color(0xFFFBBF24))
+                    stopVoiceSafe()
                     voiceManager.speak("예! 후니훈.")
-                    delay(1500)
+                    // TTS 발화가 완전히 끝날 수 있도록 여유 있게 대기
+                    delay(2000)
                     if (!handsFreeState.value) break
 
-                    stopVoiceSafe()
-                    delay(450)
                     var gotCmd = false
                     var cmdText = ""
                     voiceManager.startListening { cmd ->
-                        cmdText = cmd
-                        gotCmd = true
+                        if (!gotCmd) {
+                            cmdText = cmd
+                            gotCmd = true
+                        }
                     }
                     var cmdWait = 0
-                    while (!gotCmd && cmdWait < 8000 && handsFreeState.value) {
-                        delay(150)
-                        cmdWait += 150
+                    while (!gotCmd && cmdWait < 10000 && handsFreeState.value) {
+                        delay(200)
+                        cmdWait += 200
                     }
                     handsFreeStageState.value = "WAKE"
                     val cleaned = cmdText.replace(wakeRegex, "").trim()
@@ -549,13 +553,16 @@ class MainActivity : ComponentActivity() {
                         val uType = classifyUtteranceType(cleaned)
                         addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
                         askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
-                        delay(4500)
+                        // AI 답변 생성 및 TTS 발화 시간 확보
+                        delay(6000)
                     } else {
-                        delay(400)
+                        addLog("핸즈프리", "인식된 질문이 없어 대기 모드로 돌아갑니다.", Color(0xFF94A3B8))
+                        delay(1200)
                     }
                 } else {
                     stopVoiceSafe()
-                    delay(650)
+                    // 안드로이드 SpeechRecognizer 내부 상태 정리를 위한 충분한 휴지 시간
+                    delay(1200)
                 }
             }
         }
@@ -1333,8 +1340,8 @@ class MainActivity : ComponentActivity() {
                                     isListeningState.value = true
                                     addLog("무전", "마이크 준비 중... 잠시 후 말씀해 주세요.", Color(0xFF818CF8))
                                     pttJob = lifecycleScope.launch(Dispatchers.Main) {
-                                        // 안드로이드 OS가 이전 마이크 점유를 완전히 해제하도록 550ms 대기
-                                        delay(550)
+                                        // 안드로이드 OS가 이전 마이크 점유를 완전히 해제하도록 충분히 대기
+                                        delay(800)
                                         if (!isListeningState.value) return@launch
                                         var gotResult = false
                                         voiceManager.startListening { spoken ->
@@ -1350,8 +1357,8 @@ class MainActivity : ComponentActivity() {
                                                 addLog("무전", "인식된 음성이 없습니다. 다시 눌러 주세요.", Color(0xFFFBBF24))
                                             }
                                         }
-                                        // 8초 내 콜백이 없으면 버튼이 빨간색으로 굳지 않도록 자동 복구
-                                        delay(8000)
+                                        // 10초 내 콜백이 없으면 버튼이 빨간색으로 굳지 않도록 자동 복구
+                                        delay(10000)
                                         if (!gotResult && isListeningState.value) {
                                             isListeningState.value = false
                                             stopVoiceSafe()
