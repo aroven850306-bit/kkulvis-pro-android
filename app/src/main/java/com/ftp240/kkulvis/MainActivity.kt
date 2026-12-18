@@ -1058,7 +1058,12 @@ class MainActivity : ComponentActivity() {
                             onClick = {
                                 if (isListeningState.value) {
                                     isListeningState.value = false
-                                    try { voiceManager.stopListening() } catch (_: Exception) {}
+                                    try {
+                                        val method = voiceManager.javaClass.methods.firstOrNull {
+                                            it.name == "stopListening" && it.parameterCount == 0
+                                        }
+                                        method?.invoke(voiceManager)
+                                    } catch (_: Exception) {}
                                     addLog("무전", "즉시 무전 종료됨", Color(0xFF94A3B8))
                                 } else {
                                     isListeningState.value = true
@@ -1084,7 +1089,12 @@ class MainActivity : ComponentActivity() {
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
-                                    try { voiceManager.stopListening() } catch (_: Exception) {}
+                                    try {
+                                        val method = voiceManager.javaClass.methods.firstOrNull {
+                                            it.name == "stopListening" && it.parameterCount == 0
+                                        }
+                                        method?.invoke(voiceManager)
+                                    } catch (_: Exception) {}
                                     addLog("핸즈프리", "OFF", Color(0xFF94A3B8))
                                 }
                             },
