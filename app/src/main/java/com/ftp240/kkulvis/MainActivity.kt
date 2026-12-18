@@ -2001,6 +2001,41 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        if (showApiDialog) {
+            var tempKey by remember { mutableStateOf(customApiKeyState.value) }
+            AlertDialog(
+                onDismissRequest = { showApiDialog = false },
+                title = { Text("🔑 Gemini API 키 설정") },
+                text = {
+                    OutlinedTextField(
+                        value = tempKey,
+                        onValueChange = { tempKey = it },
+                        placeholder = { Text("AIzaSy...") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cleaned = tempKey.trim()
+                        customApiKeyState.value = cleaned
+                        prefs.edit().putString("gemini_api_key", cleaned).apply()
+                        aiEngine = GeminiCoachEngine(cleaned)
+                        testGeminiApiConnection(cleaned, silent = false)
+                        showApiDialog = false
+                    }) {
+                        Text("저장 & 확인", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showApiDialog = false }) {
+                        Text("닫기")
+                    }
+                }
+            )
+        }
+
         // 개별 라이딩 파일 상세 내용 보기 팝업
         selectedRideFile?.let { record ->
             val balR = 100.0 - record.balanceLeft
