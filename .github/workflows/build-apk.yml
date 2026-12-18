@@ -23,16 +23,40 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Grant execute permission for gradlew
-        run: chmod +x gradlew || true
+        run: chmod +x gradlew
 
       - name: Build Debug APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: gradle assembleDebug --no-daemon
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK Artifact
+      # APK 파일명과 Artifact 이름에 자동 버전업 + 한국시간 날짜/시간 자동 부여
+      - name: Rename APK with Auto Version & Date
+        id: version
+        run: |
+          set -euo pipefail
+          APK_DIR="app/build/outputs/apk/debug"
+          SRC_APK="${APK_DIR}/app-debug.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "APK not found at $SRC_APK"
+            ls -la "$APK_DIR" || true
+            exit 1
+          fi
+
+          BASE_MAJOR=7
+          RUN_NUM="${{ github.run_number }}"
+          PATCH="${RUN_NUM}"
+          APP_VER="v${BASE_MAJOR}.${PATCH}"
+          BUILD_DATE=$(TZ=Asia/Seoul date +"%Y%m%d_%H%M")
+          NEW_NAME="KkulvisPro_${APP_VER}_${BUILD_DATE}_b${RUN_NUM}.apk"
+
+          cp "$SRC_APK" "${APK_DIR}/${NEW_NAME}"
+          echo "apk_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=KkulvisPro_${APP_VER}_b${RUN_NUM}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Versioned APK Artifact
         uses: actions/upload-artifact@v5
         with:
-          name: KkulvisPro-Native-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: ${{ steps.version.outputs.artifact_name }}
+          path: app/build/outputs/apk/debug/${{ steps.version.outputs.apk_name }}
           retention-days: 14
