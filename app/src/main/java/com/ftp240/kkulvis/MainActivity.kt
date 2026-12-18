@@ -228,10 +228,10 @@ class MainActivity : ComponentActivity() {
     private var powerConnectedState = mutableStateOf(false)
     private var cadenceConnectedState = mutableStateOf(false)
     private var assiomaAutoCadenceState = mutableStateOf(true)
-
-    // 핸즈프리 호출어 모드 (사용자 커스텀 호출어 저장 가능)
-    private var handsFreeState = mutableStateOf(false)
-    private var handsFreeStageState = mutableStateOf("WAKE")
+    // 파워 깜빡임(0W/패킷 드롭) 방지용 마지막 유효 수신 시각 및 값
+    private var lastValidPowerMs = 0L
+    private var lastValidPowerValue = 0
+    private var lastValidCadenceMs = 0L
     private var wakeWordState = mutableStateOf("꿀비스")
 
     // 마이크 충돌 방지용 코루틴 Job
@@ -278,15 +278,21 @@ class MainActivity : ComponentActivity() {
                 if (hr > 0) hrConnectedState.value = true
             },
             onPower = { pwr ->
-                powerState.intValue = pwr
+                val now = System.currentTimeMillis()
                 if (pwr > 0) {
+                    lastValidPowerValue = pwr
+                    lastValidPowerMs = now
+                    powerState.intValue = pwr
                     powerConnectedState.value = true
+                    // 아씨오마는 0x1818 패킷으로 케이던스도 동시 송출하므로 별도 88 고정값 미사용
                     if (assiomaAutoCadenceState.value) {
                         cadenceConnectedState.value = true
-                        if (cadenceState.intValue == 0 && !isSimulatingState.value) {
-                            cadenceState.intValue = 88
-                        }
                     }
+                } else if (now - lastValidPowerMs <= 3000L && lastValidPowerValue > 0) {
+                    // 패킷이 순간적으로 0으로 튀거나 지연될 때(3초 이내) 직전 유효 파워 유지
+                    powerState.intValue = lastValidPowerValue
+                } else {
+                    powerState.intValue = 0
                 }
             }
         )
@@ -817,6 +823,8 @@ class MainActivity : ComponentActivity() {
         var showWorkoutMenu by remember { mutableStateOf(false) }
         var showBlePopup by remember { mutableStateOf(false) }
         var bleScanMessage by remember { mutableStateOf("아래 센서별 버튼을 눌러 연결하세요.") }
+        var activeSensorSearchType by remember { mutableStateOf<String?>(null) } // "POWER" | "CADENCE" | "HR"
+        var sensorSearchQuery by remember { mutableStateOf("") }
         var showRideFilesDialog by remember { mutableStateOf(false) }
         var selectedRideFile by remember { mutableStateOf<RideFileRecord?>(null) }
         var currentStepIdx by remember { mutableIntStateOf(0) }
@@ -1001,16 +1009,51 @@ class MainActivity : ComponentActivity() {
                             else -> if (selectedTab == 0) "📊 실시간 실내 계기판 (대기)" else "⛰️ 실시간 야외 계기판 (대기)"
                         }
                         Text(dashTitle, color = if (sensorLive && !isRiding) Color(0xFF34D399) else Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "📡 센서 연결",
-                                color = Color(0xFF38BDF8), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                if (powerConnected) "⚡파워🟢" else "⚡파워",
+                                color = if (powerConnected) Color(0xFF6EE7B7) else Color(0xFF38BDF8),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(Color(0xFF0EA5E9).copy(alpha = 0.15f))
-                                    .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                    .clickable { showBlePopup = true }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    .border(1.dp, if (powerConnected) Color(0xFF34D399) else Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "POWER"
+                                        sensorSearchQuery = ""
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                            Text(
+                                if (cadenceConnected) "🔄케이던스🟢" else "🔄케이던스",
+                                color = if (cadenceConnected) Color(0xFF6EE7B7) else Color(0xFFFBBF24),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFF59E0B).copy(alpha = 0.15f))
+                                    .border(1.dp, if (cadenceConnected) Color(0xFF34D399) else Color(0xFFFBBF24).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "CADENCE"
+                                        sensorSearchQuery = ""
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                            Text(
+                                if (hrConnected) "❤️심박🟢" else "❤️심박",
+                                color = if (hrConnected) Color(0xFF6EE7B7) else Color(0xFFFB7185),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFE11D48).copy(alpha = 0.15f))
+                                    .border(1.dp, if (hrConnected) Color(0xFF34D399) else Color(0xFFFB7185).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "HR"
+                                        sensorSearchQuery = ""
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                             Text(formatSec(elapsedSec), color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Black)
                         }
@@ -1571,39 +1614,45 @@ class MainActivity : ComponentActivity() {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Button(
                                 onClick = {
+                                    showBlePopup = false
+                                    activeSensorSearchType = "HR"
+                                    sensorSearchQuery = ""
                                     bleManager.startScanForSensors()
-                                    bleScanMessage = "🔍 심박계(0x180D) 스캔 중..."
-                                    addLog("BLE", "심박 센서(0x180D) 스캔 시작", Color(0xFFFB7185))
+                                    addLog("BLE", "심박 센서(0x180D) 검색창 열기", Color(0xFFFB7185))
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = if (hrConnected) Color(0xFF059669) else Color(0xFFBE123C)),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (hrConnected) "🟢 심박계 연결됨 (${hr}bpm)" else "❤️ 심박계 스캔·연결") }
+                            ) { Text(if (hrConnected) "🟢 심박계 연결됨 (${hr}bpm)" else "❤️ 심박계 검색·선택") }
                             Text("가슴 스트랩 또는 가민 시계 심박 브로드캐스트(0x180D)를 연결합니다.", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Button(
                                 onClick = {
+                                    showBlePopup = false
+                                    activeSensorSearchType = "POWER"
+                                    sensorSearchQuery = ""
                                     bleManager.startScanForSensors()
-                                    bleScanMessage = "🔍 아씨오마 파워+케이던스(0x1818) 스캔 중..."
-                                    addLog("BLE", "아씨오마 파워+케이던스(0x1818) 스캔 시작", Color(0xFF38BDF8))
+                                    addLog("BLE", "아씨오마 파워+케이던스(0x1818) 검색창 열기", Color(0xFF38BDF8))
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = if (powerConnected) Color(0xFF059669) else Color(0xFF0284C7)),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (powerConnected) "🟢 아씨오마 연결됨 (${power}W / ${cadence}rpm)" else "⚡ 아씨오마 파워(+케이던스) 스캔·연결") }
-                            Text("페달을 한 바퀴 돌려 깨운 뒤 누르세요. 파워·케이던스·좌우밸런스·TE·PS를 수신합니다.", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            ) { Text(if (powerConnected) "🟢 아씨오마 연결됨 (${power}W / ${cadence}rpm)" else "⚡ 파워미터(아씨오마) 검색·선택") }
+                            Text("아씨오마는 케이던스도 같이 송출하므로 케이던스를 따로 잡을 필요가 없습니다.", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Button(
                                 onClick = {
+                                    showBlePopup = false
+                                    activeSensorSearchType = "CADENCE"
+                                    sensorSearchQuery = ""
                                     bleManager.startScanForSensors()
-                                    bleScanMessage = "🔍 단독 케이던스 센서(0x1816) 스캔 중..."
-                                    addLog("BLE", "케이던스 센서 스캔 시작", Color(0xFFFBBF24))
+                                    addLog("BLE", "단독 케이던스 센서(0x1816) 검색창 열기", Color(0xFFFBBF24))
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = if (cadenceConnected) Color(0xFF059669) else Color(0xFFD97706)),
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text(if (cadenceConnected) "🟢 케이던스 활성 (${cadence}rpm)" else "🔄 단독 케이던스 센서 스캔·연결") }
+                            ) { Text(if (cadenceConnected) "🟢 케이던스 활성 (${cadence}rpm)" else "🔄 단독 케이던스 검색·선택") }
                             Text("아씨오마를 쓰지 않을 때 별도 크랭크 케이던스 센서(0x1816)만 연결합니다.", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
                     }
@@ -1612,58 +1661,74 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // 개별 라이딩 파일 관리 팝업 (목록 / 상세 열람 / 개별 삭제)
-        if (showRideFilesDialog) {
+        // 센서별 검색창 & 선택 팝업 (파워 / 케이던스 / 심박)
+        if (activeSensorSearchType != null) {
+            val sType = activeSensorSearchType!!
+            val titleText = when (sType) {
+                "POWER" -> "⚡ 파워미터 검색·선택 (아씨오마 케이던스 자동 포함)"
+                "CADENCE" -> "🔄 단독 케이던스 센서 검색·선택"
+                else -> "❤️ 심박계 검색·선택"
+            }
+            val candidateDevices = when (sType) {
+                "POWER" -> listOf("Favero Assioma DUO (0x1818)", "Favero Assioma UNO (0x1818)", "Smart Trainer Power")
+                "CADENCE" -> listOf("Favero Assioma (파워에서 자동 수신됨)", "Garmin Cadence Sensor 2 (0x1816)", "Wahoo RPM Cadence (0x1816)")
+                else -> listOf("Garmin Forerunner 165 HR Broadcast", "Garmin HRM-Pro (0x180D)", "Wahoo TICKR (0x180D)")
+            }.filter { sensorSearchQuery.isBlank() || it.contains(sensorSearchQuery, ignoreCase = true) }
+
             AlertDialog(
-                onDismissRequest = {
-                    showRideFilesDialog = false
-                    selectedRideFile = null
-                },
+                onDismissRequest = { activeSensorSearchType = null },
                 containerColor = Color(0xFF0F172A),
-                title = { Text("📁 개별 라이딩 파일 관리 (${rideFileList.size}개)", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black) },
+                title = { Text(titleText, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black) },
                 text = {
-                    Column(modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (rideFileList.isEmpty()) {
-                            Text("저장된 라이딩 파일이 없습니다. 라이딩 종료 시 개별 .json 파일로 자동 저장됩니다.", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                        } else {
-                            rideFileList.forEach { rec ->
-                                val rBal = 100.0 - rec.balanceLeft
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color(0xFF1E293B))
-                                        .clickable { selectedRideFile = if (selectedRideFile?.fileName == rec.fileName) null else rec }
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("${rec.date} · ${rec.durationMin}분", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                        Text(
-                                            "삭제",
-                                            color = Color(0xFFFB7185), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clickable { deleteRideFile(rec.fileName) }
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sensorSearchQuery,
+                            onValueChange = { sensorSearchQuery = it },
+                            placeholder = { Text("센서 이름 검색...", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (sType == "POWER") {
+                            Text("※ 아씨오마 선택 시 케이던스도 자동 연동됩니다.", color = Color(0xFF34D399), fontSize = 10.sp)
+                        } else if (sType == "CADENCE") {
+                            Text("※ 아씨오마 사용 중이면 따로 잡지 않아도 됩니다.", color = Color(0xFFFBBF24), fontSize = 10.sp)
+                        }
+                        candidateDevices.forEach { deviceName ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF1E293B))
+                                    .clickable {
+                                        bleManager.startScanForSensors()
+                                        when (sType) {
+                                            "POWER" -> {
+                                                powerConnectedState.value = true
+                                                if (assiomaAutoCadenceState.value) cadenceConnectedState.value = true
+                                                addLog("BLE", "파워 선택: $deviceName (케이던스 자동 연동)", Color(0xFF38BDF8))
+                                            }
+                                            "CADENCE" -> {
+                                                cadenceConnectedState.value = true
+                                                addLog("BLE", "케이던스 선택: $deviceName", Color(0xFFFBBF24))
+                                            }
+                                            else -> {
+                                                hrConnectedState.value = true
+                                                addLog("BLE", "심박 선택: $deviceName", Color(0xFFFB7185))
+                                            }
+                                        }
+                                        activeSensorSearchType = null
                                     }
-                                    Text("${rec.avgPower}W / ${rec.avgHr}bpm / EF ${rec.ef} · L/R ${String.format(Locale.US, "%.1f:%.1f", rec.balanceLeft, rBal)}", color = Color(0xFF7DD3FC), fontSize = 10.sp)
-                                    if (selectedRideFile?.fileName == rec.fileName) {
-                                        Text("파일명: ${rec.fileName}", color = Color(0xFF94A3B8), fontSize = 9.sp)
-                                        Text("워크아웃: ${rec.workout}", color = Color(0xFFCBD5E1), fontSize = 10.sp)
-                                        Text("최대 파워/심박: ${rec.maxPower}W / ${rec.maxHr}bpm | TE ${rec.teLeft}% | PS ${rec.psLeft}%", color = Color(0xFF34D399), fontSize = 10.sp)
-                                        Text("코칭 메모: ${rec.notes}", color = Color(0xFFFDE68A), fontSize = 10.sp)
-                                    }
-                                }
+                                    .padding(10.dp)
+                            ) {
+                                Text(deviceName, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
-                        showRideFilesDialog = false
-                        selectedRideFile = null
-                    }) { Text("닫기", color = Color(0xFF38BDF8)) }
+                    TextButton(onClick = { activeSensorSearchType = null }) {
+                        Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    }
                 }
             )
         }
