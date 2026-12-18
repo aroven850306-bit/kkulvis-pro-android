@@ -5,16 +5,18 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -22,41 +24,44 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
+      - name: Verify Gradle Wrapper or System Gradle
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            echo "Using ./gradlew"
+          else
+            echo "gradlew not found; using system gradle"
+            gradle --version
+          fi
 
       - name: Build Debug APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
-
-      # APK 파일명과 Artifact 이름에 자동 버전업 + 한국시간 날짜/시간 자동 부여
-      - name: Rename APK with Auto Version & Date
-        id: version
         run: |
-          set -euo pipefail
-          APK_DIR="app/build/outputs/apk/debug"
-          SRC_APK="${APK_DIR}/app-debug.apk"
-          if [ ! -f "$SRC_APK" ]; then
-            echo "APK not found at $SRC_APK"
-            ls -la "$APK_DIR" || true
-            exit 1
+          if [ -f "./gradlew" ]; then
+            ./gradlew assembleDebug --no-daemon
+          else
+            gradle assembleDebug --no-daemon
           fi
 
+      - name: Prepare Versioned APK & Metadata
+        id: ver
+        shell: bash
+        run: |
           BASE_MAJOR=7
-          RUN_NUM="${{ github.run_number }}"
-          PATCH="${RUN_NUM}"
-          APP_VER="v${BASE_MAJOR}.${PATCH}"
-          BUILD_DATE=$(TZ=Asia/Seoul date +"%Y%m%d_%H%M")
-          NEW_NAME="KkulvisPro_${APP_VER}_${BUILD_DATE}_b${RUN_NUM}.apk"
+          RUN_NUM=${{ github.run_number }}
+          APP_VER="v${BASE_MAJOR}.${RUN_NUM}"
+          KST_DATE=$(TZ=Asia/Seoul date +%Y%m%d_%H%M)
+          SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+          OUT_DIR="dist"
+          mkdir -p "$OUT_DIR"
+          cp "$SRC_APK" "$OUT_DIR/KkulvisPro_${APP_VER}_${KST_DATE}_b${RUN_NUM}.apk"
+          echo "app_ver=${APP_VER}" >> "$GITHUB_OUTPUT"
+          echo "run_num=${RUN_NUM}" >> "$GITHUB_OUTPUT"
 
-          cp "$SRC_APK" "${APK_DIR}/${NEW_NAME}"
-          echo "apk_name=${NEW_NAME}" >> "$GITHUB_OUTPUT"
-          echo "artifact_name=KkulvisPro_${APP_VER}_b${RUN_NUM}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload Versioned APK Artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v5
         with:
-          name: ${{ steps.version.outputs.artifact_name }}
-          path: app/build/outputs/apk/debug/${{ steps.version.outputs.apk_name }}
+          name: KkulvisPro_${{ steps.ver.outputs.app_ver }}_b${{ steps.ver.outputs.run_num }}
+          path: dist/*.apk
           retention-days: 14
