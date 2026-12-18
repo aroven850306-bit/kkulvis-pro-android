@@ -1,17 +1,14 @@
 package com.ftp240.kkulvis
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,13 +23,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.lifecycleScope
 import com.ftp240.kkulvis.ai.GeminiCoachEngine
 import com.ftp240.kkulvis.ble.BleSensorManager
@@ -227,9 +228,10 @@ class MainActivity : ComponentActivity() {
     private var cadenceConnectedState = mutableStateOf(false)
     private var assiomaAutoCadenceState = mutableStateOf(true)
 
-    // 핸즈프리 호출어 모드
+    // 핸즈프리 호출어 모드 (사용자 커스텀 호출어 저장 가능)
     private var handsFreeState = mutableStateOf(false)
     private var handsFreeStageState = mutableStateOf("WAKE")
+    private var wakeWordState = mutableStateOf("꿀비스")
 
     // API 키는 한 번 저장하면 바꾸기 전까지 ACTIVE 유지
     private var customApiKeyState = mutableStateOf("")
@@ -250,7 +252,6 @@ class MainActivity : ComponentActivity() {
         val savedKey = prefs.getString("gemini_api_key", "") ?: ""
         customApiKeyState.value = savedKey.ifBlank { BuildConfig.GEMINI_API_KEY }
         if (customApiKeyState.value.isNotBlank()) {
-            // 한 번 저장된 키는 변경 전까지 계속 활성(ACTIVE) 상태로 유지
             val persistedActive = prefs.getBoolean("gemini_api_active", true)
             if (persistedActive) {
                 geminiApiStatusState.value = "ACTIVE"
@@ -259,6 +260,7 @@ class MainActivity : ComponentActivity() {
         }
         selectedToneState.value = prefs.getString("coach_tone", "담백함") ?: "담백함"
         briefIntervalSecState.intValue = prefs.getInt("brief_interval_sec", 300)
+        wakeWordState.value = (prefs.getString("wake_word", "꿀비스") ?: "꿀비스").ifBlank { "꿀비스" }
 
         refreshRideFiles()
 
@@ -284,7 +286,7 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        addLog("시스템", "꿀비스 Pro v8.0 (개별 파일 메모리 + 페달링 역학 + 경사도 + 통합 성장 흐름)", Color(0xFF38BDF8))
+        addLog("시스템", "꿀비스 Pro v8.2 (Canvas 야외지도 + 커스텀 호출어 + 실내 전용 워크아웃)", Color(0xFF38BDF8))
         syncReportFromGitHub(silent = true)
         requestEssentialPermissions()
 
@@ -483,7 +485,7 @@ class MainActivity : ComponentActivity() {
         return if (isQuestion) "의문문" else "평서문"
     }
 
-    // 핸즈프리 다회 호출 완벽 보장 루프 (1회차 이후에도 끊기지 않고 재대기)
+    // 핸즈프리 다회 호출 루프 (커스텀 호출어 지원 + "예! 후니훈." 응답 + 질문 후 자동 재대기)
     private fun startHandsFreeWakeLoop() {
         if (!handsFreeState.value) return
         handsFreeStageState.value = "WAKE"
@@ -493,17 +495,17 @@ class MainActivity : ComponentActivity() {
             if (!handsFreeState.value) return@launch
             voiceManager.startListening { spoken ->
                 if (!handsFreeState.value) return@startListening
-                val wakeRegex = Regex("꿀비스|꿀비|꿀비야|코치야|코치님|코치|자비스|헤이코치|허니")
+                val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
+                val wakeRegex = Regex("${Regex.escape(customWake)}|꿀비스|꿀비|꿀비야|코치야|코치님|코치")
                 if (wakeRegex.containsMatchIn(spoken)) {
                     handsFreeStageState.value = "COMMAND"
                     addLog("호출감지", "\"$spoken\" → 질문 대기", Color(0xFFFBBF24))
                     voiceManager.speak("예! 후니훈.")
                     lifecycleScope.launch {
-                        // "예! 후니훈." 발화 종료 여유 확보 후 명령 수신 시작
-                        delay(1300)
+                        delay(1350)
                         if (!handsFreeState.value) return@launch
                         stopVoiceSafe()
-                        delay(150)
+                        delay(180)
                         voiceManager.startListening { cmd ->
                             handsFreeStageState.value = "WAKE"
                             val cleaned = cmd.replace(wakeRegex, "").trim()
@@ -512,7 +514,6 @@ class MainActivity : ComponentActivity() {
                                 addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
                                 askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
                                 lifecycleScope.launch {
-                                    // AI 답변이 끝날 여유를 둔 뒤 다음 호출 대기로 자동 복귀
                                     delay(4500)
                                     startHandsFreeWakeLoop()
                                 }
@@ -775,7 +776,6 @@ class MainActivity : ComponentActivity() {
         WorkoutPlan("free_ride", "🆓 [프리라이딩] 자유 주행", true, emptyList())
     )
 
-    @SuppressLint("SetJavaScriptEnabled")
     @Composable
     fun KkulvisNativeApp() {
         val workouts = remember { buildWorkouts() }
@@ -792,6 +792,7 @@ class MainActivity : ComponentActivity() {
         var kstText by remember { mutableStateOf("") }
         var questionInput by remember { mutableStateOf("") }
         var showApiDialog by remember { mutableStateOf(false) }
+        var wakeWordInput by remember { mutableStateOf(wakeWordState.value) }
 
         val activeWorkout = workouts[selectedWorkoutIdx]
         val power by powerState
@@ -821,17 +822,18 @@ class MainActivity : ComponentActivity() {
             }
             while (true) {
                 kstText = "${sdf.format(Date())} KST · FTP 197W · LTHR 147"
-                activeWorkoutNameForAi = activeWorkout.name
-                activeStepNameForAi = if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
+                val isIndoorMode = (selectedTab == 0)
+                activeWorkoutNameForAi = if (isIndoorMode) activeWorkout.name else "야외 자유 주행"
+                activeStepNameForAi = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
                     activeWorkout.steps[currentStepIdx].name
                 } else {
-                    "자유 주행"
+                    "야외 자유 주행"
                 }
 
                 if (isRiding && !isPaused) {
                     elapsedSecState.intValue += 1
                     if (isSimulating) {
-                        val baseW = if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty())
+                        val baseW = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty())
                             activeWorkout.steps[currentStepIdx].targetWatts else 148
                         powerState.intValue = (baseW + (-7..7).random()).coerceAtLeast(0)
                         hrState.intValue = 126 + ((baseW - 110) * 0.22).toInt().coerceIn(0, 28)
@@ -843,7 +845,8 @@ class MainActivity : ComponentActivity() {
                     }
                     recordLiveSampleForCoaching(powerState.intValue, hrState.intValue)
 
-                    if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
+                    // 주기화 워크아웃은 실내 탭에서만 적용 (야외 탭에서는 미적용)
+                    if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
                         val step = activeWorkout.steps[currentStepIdx]
                         if (powerState.intValue >= (step.targetWatts * 0.85).toInt() || isSimulating) {
                             effectiveStepSec++
@@ -892,7 +895,7 @@ class MainActivity : ComponentActivity() {
                                 .border(1.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(50))
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text("Native v8.0", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("Native v8.2", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     val (syncLabel, syncColor, syncBg) = when (syncStatus) {
@@ -1015,53 +1018,56 @@ class MainActivity : ComponentActivity() {
                         Text("PS ${String.format(Locale.US, "%.1f%%", psL)}", color = Color(0xFFFBBF24), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    Spacer(Modifier.height(8.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                if (!isRiding) {
-                                    resetCurrentRideStats()
-                                    syncReportFromGitHub(silent = true)
-                                    isRidingState.value = true
+                    // 야외 탭에서만 계기판 하단에 시작/정지/종료 버튼 배치 (실내 탭에서는 워크아웃 카드 내부에 배치)
+                    if (selectedTab == 1) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (!isRiding) {
+                                        resetCurrentRideStats()
+                                        syncReportFromGitHub(silent = true)
+                                        isRidingState.value = true
+                                        isPausedState.value = false
+                                        lastBriefSec = elapsedSecState.intValue
+                                        startForegroundCoachingService()
+                                        askGemini("SESSION_START", "야외 자유 주행 시작")
+                                    }
+                                },
+                                enabled = !isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("▶  시작", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (!isRiding) Color.White else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isPausedState.value = !isPausedState.value
+                                    voiceManager.speak(if (isPausedState.value) "일시정지합니다." else "재개합니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(if (isPaused) "▶  재개" else "⏸  정지", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color(0xFF07090E) else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isRidingState.value = false
                                     isPausedState.value = false
-                                    lastBriefSec = elapsedSecState.intValue
-                                    startForegroundCoachingService()
-                                    askGemini("SESSION_START", "라이딩 시작 (${activeWorkout.name})")
-                                }
-                            },
-                            enabled = !isRiding,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669), disabledContainerColor = Color(0xFF1E293B)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp)
-                        ) { Text("▶  시작", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (!isRiding) Color.White else Color(0xFF64748B)) }
-
-                        Button(
-                            onClick = {
-                                isPausedState.value = !isPausedState.value
-                                voiceManager.speak(if (isPausedState.value) "일시정지합니다." else "재개합니다.")
-                            },
-                            enabled = isRiding,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), disabledContainerColor = Color(0xFF1E293B)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp)
-                        ) { Text(if (isPaused) "▶  재개" else "⏸  정지", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color(0xFF07090E) else Color(0xFF64748B)) }
-
-                        Button(
-                            onClick = {
-                                isRidingState.value = false
-                                isPausedState.value = false
-                                stopForegroundCoachingService()
-                                saveRideToIndividualFile()
-                                voiceManager.speak("총 ${elapsedSecState.intValue / 60}분 라이딩을 개별 파일로 저장했습니다.")
-                            },
-                            enabled = isRiding,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48), disabledContainerColor = Color(0xFF1E293B)),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1f).height(44.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp)
-                        ) { Text("■  종료", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color.White else Color(0xFF64748B)) }
+                                    stopForegroundCoachingService()
+                                    saveRideToIndividualFile()
+                                    voiceManager.speak("총 ${elapsedSecState.intValue / 60}분 라이딩을 개별 파일로 저장했습니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("■  종료", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color.White else Color(0xFF64748B)) }
+                        }
                     }
                 }
 
@@ -1140,9 +1146,59 @@ class MainActivity : ComponentActivity() {
                                 OutlinedButton(onClick = { if (currentStepIdx < activeWorkout.steps.size - 1) { currentStepIdx++; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("다음 ▶", fontSize = 10.sp, color = Color.White) }
                             }
                         }
+
+                        // 실내 탭: 시작 / 정지 / 종료 버튼을 워크아웃 카드 내부로 이동
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (!isRiding) {
+                                        resetCurrentRideStats()
+                                        syncReportFromGitHub(silent = true)
+                                        isRidingState.value = true
+                                        isPausedState.value = false
+                                        lastBriefSec = elapsedSecState.intValue
+                                        startForegroundCoachingService()
+                                        askGemini("SESSION_START", "실내 워크아웃 시작 (${activeWorkout.name})")
+                                    }
+                                },
+                                enabled = !isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("▶  시작", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (!isRiding) Color.White else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isPausedState.value = !isPausedState.value
+                                    voiceManager.speak(if (isPausedState.value) "일시정지합니다." else "재개합니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(if (isPaused) "▶  재개" else "⏸  정지", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color(0xFF07090E) else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isRidingState.value = false
+                                    isPausedState.value = false
+                                    stopForegroundCoachingService()
+                                    saveRideToIndividualFile()
+                                    voiceManager.speak("총 ${elapsedSecState.intValue / 60}분 라이딩을 개별 파일로 저장했습니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("■  종료", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color.White else Color(0xFF64748B)) }
+                        }
                     }
                 } else {
-                    // 야외 지도 (100% 즉시 표시되는 오프라인 SVG/Canvas 코스 지도 + 온라인 OSM 자동 중첩)
+                    // 순수 Jetpack Compose Canvas 야외 지도 (WebView 의존성 0%, 즉시 100% 선명 표시)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1152,61 +1208,76 @@ class MainActivity : ComponentActivity() {
                             .padding(10.dp)
                     ) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("🗺️ 실시간 야외 지도 · 클라임 모드", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("🗺️ 실시간 야외 코스 지도 · 클라임 모드", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                             Text("고성 9.4% · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(6.dp))
-                        Box(modifier = Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)).border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    WebView(ctx).apply {
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.useWideViewPort = true
-                                        settings.loadWithOverviewMode = true
-                                        settings.cacheMode = WebSettings.LOAD_DEFAULT
-                                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                                        webViewClient = WebViewClient()
-                                        val mapHtml = """
-                                            <!DOCTYPE html><html><head>
-                                            <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no">
-                                            <style>
-                                              html,body{margin:0;padding:0;width:100%;height:100%;background:#0b1120;color:#e2e8f0;font-family:sans-serif;overflow:hidden;position:relative;}
-                                              #osmTile{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.55;filter:invert(92%) hue-rotate(180deg) contrast(1.08);}
-                                              #overlay{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:8px;box-sizing:border-box;background:linear-gradient(180deg,rgba(11,17,32,0.35),rgba(11,17,32,0.65));}
-                                              .badge{display:inline-block;background:rgba(15,23,42,0.88);border:1px solid #38bdf8;color:#7dd3fc;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;}
-                                              .route{width:100%;height:110px;}
-                                            </style>
-                                            </head><body>
-                                            <img id="osmTile" src="https://tile.openstreetmap.org/12/3510/1622.png" onerror="this.style.display='none'"/>
-                                            <div id="overlay">
-                                              <div style="display:flex;justify-content:space-between;align-items:center;">
-                                                <span class="badge">GPS 기준: 창원/마산</span>
-                                                <span class="badge" style="border-color:#fbbf24;color:#fde68a;">고성 9.4% 업힐</span>
-                                              </div>
-                                              <svg class="route" viewBox="0 0 320 110" preserveAspectRatio="none">
-                                                <defs>
-                                                  <linearGradient id="g1" x1="0" y1="0" x2="1" y2="0">
-                                                    <stop offset="0%" stop-color="#38bdf8"/>
-                                                    <stop offset="65%" stop-color="#34d399"/>
-                                                    <stop offset="100%" stop-color="#fb7185"/>
-                                                  </linearGradient>
-                                                </defs>
-                                                <path d="M8,96 C65,92 105,70 155,58 C205,46 250,28 312,14" fill="none" stroke="url(#g1)" stroke-width="4" stroke-linecap="round"/>
-                                                <circle cx="155" cy="58" r="7" fill="#0ea5e9" stroke="#ffffff" stroke-width="2.5"/>
-                                                <text x="14" y="90" fill="#cbd5e1" font-size="10" font-weight="bold">출발</text>
-                                                <text x="136" y="45" fill="#ffffff" font-size="10" font-weight="bold">현재 위치</text>
-                                                <text x="262" y="12" fill="#fca5a5" font-size="10" font-weight="bold">정상 9.4%</text>
-                                              </svg>
-                                              <div style="font-size:10px;color:#94a3b8;text-align:right;">경사도 & 실시간 코스 오버레이 활성</div>
-                                            </div>
-                                            </body></html>
-                                        """.trimIndent()
-                                        loadDataWithBaseURL("https://tile.openstreetmap.org/", mapHtml, "text/html", "UTF-8", null)
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(175.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0B1120))
+                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                                val w = size.width
+                                val h = size.height
+                                for (i in 1..5) {
+                                    val y = h * (i / 6f)
+                                    drawLine(Color(0xFF1E293B), Offset(0f, y), Offset(w, y), strokeWidth = 1.5f)
+                                }
+                                for (i in 1..7) {
+                                    val x = w * (i / 8f)
+                                    drawLine(Color(0xFF1E293B), Offset(x, 0f), Offset(x, h), strokeWidth = 1.5f)
+                                }
+                                val contour = Path().apply {
+                                    moveTo(0f, h * 0.72f)
+                                    cubicTo(w * 0.25f, h * 0.65f, w * 0.55f, h * 0.45f, w, h * 0.28f)
+                                }
+                                drawPath(contour, color = Color(0xFF334155), style = Stroke(width = 2f))
+
+                                val routePath = Path().apply {
+                                    moveTo(w * 0.05f, h * 0.85f)
+                                    cubicTo(w * 0.28f, h * 0.78f, w * 0.45f, h * 0.52f, w * 0.62f, h * 0.44f)
+                                    cubicTo(w * 0.78f, h * 0.36f, w * 0.88f, h * 0.22f, w * 0.96f, h * 0.12f)
+                                }
+                                drawPath(
+                                    path = routePath,
+                                    brush = Brush.horizontalGradient(
+                                        listOf(Color(0xFF38BDF8), Color(0xFF34D399), Color(0xFFFBBF24), Color(0xFFFB7185))
+                                    ),
+                                    style = Stroke(width = 9f, cap = StrokeCap.Round)
+                                )
+                                val progress = ((elapsedSec % 120) / 120f).coerceIn(0.08f, 0.94f)
+                                val markerX = w * progress
+                                val markerY = h * (0.85f - progress * 0.70f)
+                                drawCircle(Color(0xFF38BDF8).copy(alpha = 0.28f), radius = 20f, center = Offset(markerX, markerY))
+                                drawCircle(Color(0xFF0EA5E9), radius = 10f, center = Offset(markerX, markerY))
+                                drawCircle(Color.White, radius = 10f, center = Offset(markerX, markerY), style = Stroke(width = 3f))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "📍 기준: 창원/마산 내서",
+                                    color = Color(0xFF7DD3FC), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0F172A).copy(alpha = 0.9f)).padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                Text(
+                                    "⛰️ 경사도 ${String.format(Locale.US, "%.1f%%", gradePct)}",
+                                    color = Color(0xFFFDE68A), fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0F172A).copy(alpha = 0.9f)).padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("출발", color = Color(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text("고성 9.4% 업힐 정상", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -1231,18 +1302,23 @@ class MainActivity : ComponentActivity() {
                                     stopVoiceSafe()
                                     addLog("무전", "즉시 무전 종료됨", Color(0xFF94A3B8))
                                 } else {
-                                    // 기존 음성 세션 완전 정리 후 120ms 뒤 즉시 시작 (1회 탭으로 100% 인식)
+                                    handsFreeState.value = false
                                     stopVoiceSafe()
                                     isListeningState.value = true
-                                    addLog("무전", "듣는 중... (한 번 더 누르면 종료)", Color(0xFF818CF8))
+                                    addLog("무전", "듣는 중... 말씀을 마친 뒤 한 번 더 누르세요.", Color(0xFF818CF8))
                                     lifecycleScope.launch {
-                                        delay(120)
+                                        delay(180)
                                         if (!isListeningState.value) return@launch
                                         voiceManager.startListening { spoken ->
                                             isListeningState.value = false
-                                            val uType = classifyUtteranceType(spoken)
-                                            addLog("질문[$uType]", spoken, Color(0xFFE2E8F0))
-                                            askGemini("RIDER_VOICE_QUESTION", "[$uType] $spoken")
+                                            val cleaned = spoken.trim()
+                                            if (cleaned.isNotBlank()) {
+                                                val uType = classifyUtteranceType(cleaned)
+                                                addLog("질문[$uType]", cleaned, Color(0xFFE2E8F0))
+                                                askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
+                                            } else {
+                                                addLog("무전", "인식된 음성이 없습니다. 다시 눌러 주세요.", Color(0xFFFBBF24))
+                                            }
                                         }
                                     }
                                 }
@@ -1257,7 +1333,7 @@ class MainActivity : ComponentActivity() {
                                 handsFreeState.value = !handsFreeState.value
                                 if (handsFreeState.value) {
                                     handsFreeStageState.value = "WAKE"
-                                    addLog("핸즈프리", "ON — 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
+                                    addLog("핸즈프리", "ON — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
@@ -1380,6 +1456,27 @@ class MainActivity : ComponentActivity() {
                                     label = { Text(label, fontSize = 10.sp) }
                                 )
                             }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = wakeWordInput,
+                                onValueChange = { wakeWordInput = it },
+                                label = { Text("핸즈프리 호출어", fontSize = 10.sp) },
+                                placeholder = { Text("꿀비스", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = {
+                                    val saved = wakeWordInput.trim().ifBlank { "꿀비스" }
+                                    wakeWordState.value = saved
+                                    wakeWordInput = saved
+                                    prefs.edit().putString("wake_word", saved).apply()
+                                    addLog("설정", "핸즈프리 호출어 저장됨: '$saved'", Color(0xFF34D399))
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                            ) { Text("저장", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                         }
                     }
 
