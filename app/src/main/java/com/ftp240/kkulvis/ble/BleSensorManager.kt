@@ -43,6 +43,7 @@ class BleSensorManager(
     private var prevPowerCrankTime: Int? = null
     private var prevCscCrankRev: Int? = null
     private var prevCscCrankTime: Int? = null
+    private var lastCrankEventMs: Long = 0L
 
     companion object {
         // 표준 Heart Rate Service (0x180D)
@@ -181,12 +182,19 @@ class BleSensorManager(
 
             val prevRev = prevPowerCrankRev
             val prevTime = prevPowerCrankTime
+            val nowMs = System.currentTimeMillis()
             if (prevRev != null && prevTime != null) {
                 val revDiff = (crankRev - prevRev + 65536) % 65536
                 val timeDiff = (crankTime - prevTime + 65536) % 65536
                 if (timeDiff > 0 && revDiff in 1..20) {
                     val rpm = ((revDiff * 1024.0 * 60.0) / timeDiff).toInt()
-                    if (rpm in 20..180) onCadence(rpm)
+                    if (rpm in 20..180) {
+                        lastCrankEventMs = nowMs
+                        onCadence(rpm)
+                    }
+                } else if (revDiff == 0 && (nowMs - lastCrankEventMs) > 3000L) {
+                    // 3초 이상 크랭크 회전 변화가 없으면 실시간 정지(0rpm) 반영
+                    onCadence(0)
                 }
             }
             prevPowerCrankRev = crankRev
@@ -208,12 +216,18 @@ class BleSensorManager(
 
             val prevRev = prevCscCrankRev
             val prevTime = prevCscCrankTime
+            val nowMs = System.currentTimeMillis()
             if (prevRev != null && prevTime != null) {
                 val revDiff = (crankRev - prevRev + 65536) % 65536
                 val timeDiff = (crankTime - prevTime + 65536) % 65536
                 if (timeDiff > 0 && revDiff in 1..20) {
                     val rpm = ((revDiff * 1024.0 * 60.0) / timeDiff).toInt()
-                    if (rpm in 20..180) onCadence(rpm)
+                    if (rpm in 20..180) {
+                        lastCrankEventMs = nowMs
+                        onCadence(rpm)
+                    }
+                } else if (revDiff == 0 && (nowMs - lastCrankEventMs) > 3000L) {
+                    onCadence(0)
                 }
             }
             prevCscCrankRev = crankRev
