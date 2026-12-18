@@ -70,15 +70,21 @@ class BleSensorManager(
             val info = ScannedBleDevice(addr, devName, result.rssi, dev)
             discoveredDevices[addr] = info
             onDeviceFound(info)
+        }
+    }
 
-            // 아직 연결되지 않은 센서라면 자동 연결 시도
-            if (!connectedGatts.containsKey(addr)) {
-                try {
-                    val gatt = dev.connectGatt(context, true, gattCallback)
-                    if (gatt != null) connectedGatts[addr] = gatt
-                } catch (_: Exception) {
-                }
+    /**
+     * 사용자가 팝업에서 직접 선택한 BLE 기기에 연결 시도
+     */
+    fun connectToDevice(device: BluetoothDevice) {
+        val addr = device.address ?: return
+        if (connectedGatts.containsKey(addr)) return
+        try {
+            val gatt = device.connectGatt(context, true, gattCallback)
+            if (gatt != null) {
+                connectedGatts[addr] = gatt
             }
+        } catch (_: Exception) {
         }
     }
 
