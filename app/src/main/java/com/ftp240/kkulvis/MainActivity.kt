@@ -332,6 +332,7 @@ class MainActivity : ComponentActivity() {
 
     private var selectedToneState = mutableStateOf("담백함")
     private var briefIntervalSecState = mutableIntStateOf(300)
+    private var aiBrainModeState = mutableStateOf("AUTO") // AUTO | FLASH | PRO
     private val coachLogs = mutableStateListOf<CoachLogItem>()
 
     private val permissionLauncher = registerForActivityResult(
@@ -539,6 +540,7 @@ class MainActivity : ComponentActivity() {
         }
         selectedToneState.value = prefs.getString("coach_tone", "담백함") ?: "담백함"
         briefIntervalSecState.intValue = prefs.getInt("brief_interval_sec", 300)
+        aiBrainModeState.value = prefs.getString("ai_brain_mode", "AUTO") ?: "AUTO"
         wakeWordState.value = (prefs.getString("wake_word", "꿀비스") ?: "꿀비스").ifBlank { "꿀비스" }
 
         refreshRideFiles()
@@ -942,6 +944,23 @@ class MainActivity : ComponentActivity() {
         else -> 0.6
     }
 
+    // 심층 분석이 필요한 질문인지 자동 판별
+    private fun isDeepQuestion(text: String): Boolean {
+        if (text.length >= 28) return true
+        return Regex("(왜|이유|원인|분석|전략|주기화|비교|추천|어떻게|설계|계획|장기|대회|고성|옥천사|피로도|밸런스|수면부채|FTP|CP|W')").containsMatchIn(text)
+    }
+
+    // AI 두뇌 모드 + 질문 복잡도에 따른 모델 라우팅
+    private fun resolveTargetModels(eventType: String, detail: String): Pair<String, List<String>> = when (aiBrainModeState.value) {
+        "FLASH" -> "3.8 Flash" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
+        "PRO" -> "2.5 Pro" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
+        else -> {
+            val deep = eventType == "RIDER_VOICE_QUESTION" && isDeepQuestion(detail)
+            if (deep) "2.5 Pro(심층)" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
+            else "3.8 Flash(기본)" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
+        }
+    }
+
     // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 현재 누적 + 실시간 추세) 반영 코칭
     private fun askGemini(eventType: String, detail: String) {
         sessionMemory.add("Q($eventType): $detail")
@@ -975,6 +994,8 @@ class MainActivity : ComponentActivity() {
                 if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
             }
 
+            val (modelLabel, targetModels) = resolveTargetModels(eventType, detail)
+
             val reply = engine.askCoach(
                 eventType = eventType,
                 detail = "[$intentTag] $detail",
@@ -983,14 +1004,15 @@ class MainActivity : ComponentActivity() {
                 hr = hrState.intValue,
                 cadence = cadenceState.intValue,
                 systemPrompt = systemPrompt,
-                temperature = toneTemperature(selectedToneState.value)
+                temperature = toneTemperature(selectedToneState.value),
+                preferredModels = targetModels
             )
             if (reply.startsWith("[API 오류]")) {
                 addLog("API오류", reply, Color(0xFFFB7185))
                 return@launch
             }
             sessionMemory.add("A: $reply")
-            addLog("꿀비스", reply, Color(0xFFFBBF24))
+            addLog("꿀비스·$modelLabel", reply, Color(0xFFFBBF24))
             voiceManager.speak(reply)
         }
     }
@@ -2291,41 +2313,169 @@ class MainActivity : ComponentActivity() {
 
                     Column(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Color(0xFF0F1420)).border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp)).padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("🧠 AI 엔진 & 코칭 설정", color = Color(0xFFD8B4FE), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                        Button(onClick = { showApiDialog = true }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD97706)), modifier = Modifier.fillMaxWidth()) {
-                            val apiBadge = when (geminiApiStatusState.value) {
-                                "ACTIVE" -> "🟢 Gemini API 활성"
-                                "TESTING" -> "⏳ Gemini API 테스트 중..."
-                                else -> "⚪ Gemini API 미설정"
-                            }
-                            Text("$apiBadge · ${geminiApiDetailState.value}", fontSize = 11.sp)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf("담백함", "수다형", "완벽주의", "다혈질").forEach { tone ->
-                                FilterChip(
-                                    selected = selectedToneState.value == tone,
-                                    onClick = {
-                                        selectedToneState.value = tone
-                                        prefs.edit().putString("coach_tone", tone).apply()
-                                    },
-                                    label = { Text(tone, fontSize = 10.sp) }
+                        var showBrainMenu by remember { mutableStateOf(false) }
+                        var showToneMenu by remember { mutableStateOf(false) }
+                        var showBriefMenu by remember { mutableStateOf(false) }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🧠 AI 엔진 & 코칭 설정", color = Color(0xFFD8B4FE), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF422006))
+                                    .border(1.dp, Color(0xFFD97706), RoundedCornerShape(10.dp))
+                                    .clickable { showApiDialog = true }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("🔑", fontSize = 11.sp)
+                                Text(
+                                    if (geminiApiStatusState.value == "ACTIVE") "Gemini API 설정 ●" else "Gemini API 설정",
+                                    color = Color(0xFFFDE047),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(60 to "1분", 180 to "3분", 300 to "5분").forEach { (sec, label) ->
-                                FilterChip(
-                                    selected = briefIntervalSecState.intValue == sec,
-                                    onClick = {
-                                        briefIntervalSecState.intValue = sec
-                                        prefs.edit().putInt("brief_interval_sec", sec).apply()
-                                    },
-                                    label = { Text(label, fontSize = 10.sp) }
-                                )
+
+                        // AI 두뇌 모드 드롭다운
+                        val brainOptions = listOf(
+                            "AUTO" to "🤖 스마트 자동 (기본: 3.8 Flash ↔ 심층 질문: 2.5 Pro)",
+                            "FLASH" to "⚡ 빠른 코칭 고정 (Gemini 3.8 Flash)",
+                            "PRO" to "🧠 심층 분석 고정 (Gemini 2.5 Pro)"
+                        )
+                        val curBrainLabel = brainOptions.firstOrNull { it.first == aiBrainModeState.value }?.second ?: brainOptions.first().second
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("AI 두뇌 모드 (할당량 & 품질 최적화)", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF070B14))
+                                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                        .clickable { showBrainMenu = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(curBrainLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("⌄", color = Color(0xFFCBD5E1), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                DropdownMenu(
+                                    expanded = showBrainMenu,
+                                    onDismissRequest = { showBrainMenu = false },
+                                    modifier = Modifier.fillMaxWidth(0.86f).background(Color(0xFF070B14)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                ) {
+                                    brainOptions.forEach { (code, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label, color = if (aiBrainModeState.value == code) Color(0xFF38BDF8) else Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = if (aiBrainModeState.value == code) FontWeight.Bold else FontWeight.Normal) },
+                                            onClick = {
+                                                aiBrainModeState.value = code
+                                                prefs.edit().putString("ai_brain_mode", code).apply()
+                                                showBrainMenu = false
+                                                addLog("AI모드", "변경됨: $label", Color(0xFFD8B4FE))
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
+
+                        // 코칭 말투 / 톤 드롭다운
+                        val toneOptions = listOf(
+                            "담백함" to "담백함 (팀 카 무전 · 핵심만 간결)",
+                            "수다형" to "수다형 (절친 코치 · 공감과 수다)",
+                            "완벽주의" to "완벽주의 (데이터 분석가 · 냉정한 교정)",
+                            "다혈질" to "다혈질 (열혈 감독 · 강렬한 직설)"
+                        )
+                        val curToneLabel = toneOptions.firstOrNull { it.first == selectedToneState.value }?.second ?: toneOptions.first().second
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("코칭 말투 / 톤", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF070B14))
+                                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                        .clickable { showToneMenu = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(curToneLabel, color = Color(0xFFFDE047), fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("⌄", color = Color(0xFFFDE047), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                DropdownMenu(
+                                    expanded = showToneMenu,
+                                    onDismissRequest = { showToneMenu = false },
+                                    modifier = Modifier.fillMaxWidth(0.86f).background(Color(0xFF070B14)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                ) {
+                                    toneOptions.forEach { (code, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label, color = if (selectedToneState.value == code) Color(0xFFFDE047) else Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = if (selectedToneState.value == code) FontWeight.Bold else FontWeight.Normal) },
+                                            onClick = {
+                                                selectedToneState.value = code
+                                                prefs.edit().putString("coach_tone", code).apply()
+                                                showToneMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // 정기 자동 브리핑 주기 드롭다운
+                        val briefOptions = listOf(
+                            60 to "1분마다 (집중 인터벌)",
+                            180 to "3분마다 (중간)",
+                            300 to "5분마다 (표준)"
+                        )
+                        val curBriefLabel = briefOptions.firstOrNull { it.first == briefIntervalSecState.intValue }?.second ?: "5분마다 (표준)"
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("정기 자동 브리핑 주기", color = Color(0xFF94A3B8), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF070B14))
+                                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                        .clickable { showBriefMenu = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(curBriefLabel, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("⌄", color = Color(0xFFCBD5E1), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                                DropdownMenu(
+                                    expanded = showBriefMenu,
+                                    onDismissRequest = { showBriefMenu = false },
+                                    modifier = Modifier.fillMaxWidth(0.86f).background(Color(0xFF070B14)).border(1.dp, Color(0xFF334155), RoundedCornerShape(8.dp))
+                                ) {
+                                    briefOptions.forEach { (sec, label) ->
+                                        DropdownMenuItem(
+                                            text = { Text(label, color = if (briefIntervalSecState.intValue == sec) Color(0xFF38BDF8) else Color(0xFFE2E8F0), fontSize = 12.sp, fontWeight = if (briefIntervalSecState.intValue == sec) FontWeight.Bold else FontWeight.Normal) },
+                                            onClick = {
+                                                briefIntervalSecState.intValue = sec
+                                                prefs.edit().putInt("brief_interval_sec", sec).apply()
+                                                showBriefMenu = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(Modifier.height(4.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             OutlinedTextField(
