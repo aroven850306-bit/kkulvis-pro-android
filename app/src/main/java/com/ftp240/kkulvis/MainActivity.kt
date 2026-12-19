@@ -247,16 +247,16 @@ class MainActivity : ComponentActivity() {
     // 최근 30초 vs 직전 3분 실시간 추세/시그널 자동 계산
     private fun buildLiveTrendSignals(): String {
         if (recentPowerBuf.size < 20) return "- 추세 분석: 데이터 수집 초기 (20초 미만)"
-        val p30 = recentPowerBuf.takeLast(30).average()
+        val p30 = recentPowerBuf.toList().takeLast(30).average()
         val p180 = recentPowerBuf.average()
         val pDiff = p30 - p180
 
-        val h30 = if (recentHrBuf.isNotEmpty()) recentHrBuf.takeLast(30).average() else 0.0
+        val h30 = if (recentHrBuf.isNotEmpty()) recentHrBuf.toList().takeLast(30).average() else 0.0
         val h180 = if (recentHrBuf.isNotEmpty()) recentHrBuf.average() else 0.0
         val hDiff = h30 - h180
 
-        val c30 = if (recentCadBuf.isNotEmpty()) recentCadBuf.takeLast(30).average() else 0.0
-        val b30 = if (recentBalBuf.isNotEmpty()) recentBalBuf.takeLast(30).average() else 50.0
+        val c30 = if (recentCadBuf.isNotEmpty()) recentCadBuf.toList().takeLast(30).average() else 0.0
+        val b30 = if (recentBalBuf.isNotEmpty()) recentBalBuf.toList().takeLast(30).average() else 50.0
 
         val flags = mutableListOf<String>()
         if (hDiff >= 4.0 && pDiff <= 8.0) flags.add("심박 드리프트 상승(+${String.format(Locale.US, "%.1f", hDiff)}bpm, 피로/탈수 주의)")
