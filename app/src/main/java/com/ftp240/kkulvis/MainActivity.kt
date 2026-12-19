@@ -1058,7 +1058,188 @@ class MainActivity : ComponentActivity() {
                 .background(Color(0xFF07090E))
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
+            // 상단 헤더 카드
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF0F1420))
+                    .border(1.dp, Color(0xFF0284C7).copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                    .padding(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("🍯🤖 꿀비스 Pro", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF7E22CE).copy(alpha = 0.3f))
+                                .border(1.dp, Color(0xFFC084FC).copy(alpha = 0.5f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Native v8.3", color = Color(0xFFE9D5FF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    val (syncLabel, syncColor, syncBg) = when (syncStatus) {
+                        "CONNECTED" -> Triple("🟢 동기화 연결됨", Color(0xFF6EE7B7), Color(0xFF065F46))
+                        "SYNCING" -> Triple("⏳ 동기화 중...", Color(0xFFFDE68A), Color(0xFF78350F))
+                        else -> Triple("🔴 미연결", Color(0xFFFCA5A5), Color(0xFF7F1D1D))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(syncBg.copy(alpha = 0.65f))
+                            .border(1.dp, syncColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                            .clickable { syncReportFromGitHub(silent = false) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(syncLabel, color = syncColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("🇰🇷 $kstText", color = Color(0xFFCBD5E1), fontSize = 11.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "✅ ${rc.toHeaderSummary()} | 저장파일 ${rideFileList.size}개",
+                    color = if (syncStatus == "CONNECTED") Color(0xFF34D399) else Color(0xFFFBBF24),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 3대 통합 내비게이션 탭 (실내 코칭 / 야외 상태 / 센서 & 설정)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("🏠 실내 코칭", "🗺️ 야외 상태", "⚙️ 센서 & 설정").forEachIndexed { idx, label ->
+                    val active = selectedTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Color(0xFF0EA5E9).copy(alpha = 0.2f) else Color(0xFF0F172A))
+                            .border(1.dp, if (active) Color(0xFF38BDF8) else Color(0xFF334155), RoundedCornerShape(12.dp))
+                            .clickable { selectedTab = idx }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (active) Color.White else Color(0xFF94A3B8), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             if (selectedTab == 0 || selectedTab == 1) {
+                // 실시간 계기판 (파워 / 심박 / 케이던스 / 경사도 / 효율 + 아씨오마 페달링 역학)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF0F1420))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                        .padding(10.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        val sensorLive = powerConnected || hrConnected || cadenceConnected || power > 0 || hr > 0
+                        val dashTitle = when {
+                            isRiding && !isPaused -> if (selectedTab == 0) "📊 실시간 실내 계기판 (주행 중)" else "⛰️ 실시간 야외 계기판 (주행 중)"
+                            isRiding && isPaused -> "⏸️ 일시정지됨"
+                            sensorLive -> "🟢 센서 실시간 수신 중 (시작 전)"
+                            else -> if (selectedTab == 0) "📊 실시간 실내 계기판 (대기)" else "⛰️ 실시간 야외 계기판 (대기)"
+                        }
+                        Text(dashTitle, color = if (sensorLive && !isRiding) Color(0xFF34D399) else Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (powerConnected) "⚡파워🟢" else "⚡파워",
+                                color = if (powerConnected) Color(0xFF6EE7B7) else Color(0xFF38BDF8),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFF0EA5E9).copy(alpha = 0.15f))
+                                    .border(1.dp, if (powerConnected) Color(0xFF34D399) else Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "POWER"
+                                        sensorSearchQuery = ""
+                                        scannedBleDevices.clear()
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                            Text(
+                                if (cadenceConnected) "🔄케이던스🟢" else "🔄케이던스",
+                                color = if (cadenceConnected) Color(0xFF6EE7B7) else Color(0xFFFBBF24),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFF59E0B).copy(alpha = 0.15f))
+                                    .border(1.dp, if (cadenceConnected) Color(0xFF34D399) else Color(0xFFFBBF24).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "CADENCE"
+                                        sensorSearchQuery = ""
+                                        scannedBleDevices.clear()
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                            Text(
+                                if (hrConnected) "❤️심박🟢" else "❤️심박",
+                                color = if (hrConnected) Color(0xFF6EE7B7) else Color(0xFFFB7185),
+                                fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0xFFE11D48).copy(alpha = 0.15f))
+                                    .border(1.dp, if (hrConnected) Color(0xFF34D399) else Color(0xFFFB7185).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        activeSensorSearchType = "HR"
+                                        sensorSearchQuery = ""
+                                        scannedBleDevices.clear()
+                                        bleManager.startScanForSensors()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                            Text(formatSec(elapsedSec), color = Color(0xFF38BDF8), fontSize = 14.sp, fontWeight = FontWeight.Black)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        MetricBox("⚡ 파워", if (power > 0) "$power" else "--", zoneLabel(power), Color(0xFF38BDF8), Modifier.weight(1f))
+                        MetricBox("❤️ 심박", if (hr > 0) "$hr" else "--", if (hr > 0) "${(hr * 100 / 147)}%" else "--%", Color(0xFFFB7185), Modifier.weight(1f))
+                        MetricBox("🔄 케이던스", if (cadence > 0) "$cadence" else "--", "rpm", Color(0xFFFBBF24), Modifier.weight(1f))
+                        if (selectedTab == 1) {
+                            val gColor = when {
+                                gradePct >= 7.0 -> Color(0xFFFB7185)
+                                gradePct >= 4.0 -> Color(0xFFFBBF24)
+                                else -> Color(0xFF34D399)
+                            }
+                            MetricBox("⛰️ 경사도", String.format(Locale.US, "%.1f%%", gradePct), if (gradePct >= 8.0) "급경사" else "업힐", gColor, Modifier.weight(1f))
+                        }
+                        val efText = if (power > 0 && hr > 0) String.format(Locale.US, "%.2f", power.toFloat() / hr) else "--"
+                        MetricBox("📈 효율", efText, "EF", Color(0xFF34D399), Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF020617))
+                            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val balR = (100.0 - balL).coerceIn(0.0, 100.0)
+                        Text("🦵 L/R ${String.format(Locale.US, "%.1f:%.1f", balL, balR)}", color = Color(0xFF7DD3FC), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("TE ${String.format(Locale.US, "%.1f%%", teL)}", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("PS ${String.format(Locale.US, "%.1f%%", psL)}", color = Color(0xFFFBBF24), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
                 Spacer(Modifier.height(8.dp))
 
                 if (selectedTab == 0) {
