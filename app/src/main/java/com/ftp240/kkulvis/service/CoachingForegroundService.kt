@@ -25,6 +25,8 @@ class CoachingForegroundService : Service() {
     companion object {
         const val ACTION_START = "com.ftp240.kkulvis.action.START_COACHING"
         const val ACTION_STOP = "com.ftp240.kkulvis.action.STOP_COACHING"
+        // 알림창 [꿀비스 종료] 버튼 → MainActivity가 받아서 앱 전체를 종료
+        const val ACTION_EXIT_APP = "com.ftp240.kkulvis.action.EXIT_APP"
         private const val CHANNEL_ID = "kkulvis_coaching"
         private const val NOTIFICATION_ID = 2401
     }
@@ -87,6 +89,15 @@ class CoachingForegroundService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val exitApp = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java).apply {
+                action = ACTION_EXIT_APP
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("🍯 꿀비스 코칭 대기 중")
             .setContentText("화면이 꺼져도 호출어를 듣고 있어요")
@@ -96,6 +107,7 @@ class CoachingForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(openApp)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "꿀비스 종료", exitApp)
             .build()
     }
 
