@@ -296,31 +296,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun buildCurrentRideSnapshot(): String {
-        val status = when {
-            isRidingState.value && isPausedState.value -> "라이딩 일시정지"
-            isRidingState.value -> "라이딩 진행 중 (${formatSec(elapsedSecState.intValue)})"
-            powerState.intValue > 0 || hrState.intValue > 0 -> "라이딩 시작 전 (센서 실시간 수신 대기 중)"
-            else -> "라이딩 시작 전 (센서 대기 중)"
-        }
-        val avgP = if (ridePowerCount > 0) (ridePowerSum / ridePowerCount).toInt() else powerState.intValue
-        val avgH = if (rideHrCount > 0) (rideHrSum / rideHrCount).toInt() else hrState.intValue
-        val avgEf = if (avgP > 0 && avgH > 0) String.format(Locale.US, "%.2f", avgP.toFloat() / avgH) else "-"
-        val curL = balanceLeftState.doubleValue
-        val curR = (100.0 - curL).coerceIn(0.0, 100.0)
-        val avgL = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
-        val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
-        val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
-        val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
-
-        return buildString {
-            appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
-            appendLine("- 순간 수치: 파워 ${powerState.intValue}W | 심박 ${hrState.intValue}bpm | 케이던스 ${cadenceState.intValue}rpm | 경사도 ${String.format(Locale.US, "%.1f%%", gradePctState.doubleValue)}")
-            appendLine("- 누적 평균: 파워 ${avgP}W (최대 ${rideMaxPower}W) | 심박 ${avgH}bpm (최대 ${rideMaxHr}bpm) | EF $avgEf")
-            appendLine("- 페달링 역학: L/R ${String.format(Locale.US, "%.1f:%.1f", avgL, avgR)} | TE ${String.format(Locale.US, "%.1f%%", avgTe)} | PS ${String.format(Locale.US, "%.1f%%", avgPs)}")
-        }
-    }
-
     // 동기화 & 풀 파싱 컨텍스트
     private var syncStatusState = mutableStateOf("DISCONNECTED")
     private var reportContextState = mutableStateOf(FullReportContext())
@@ -924,6 +899,31 @@ class MainActivity : ComponentActivity() {
                             cmdText = cmd
                             gotCmd = true
                         }
+                    }
+
+                    var cmdWaitMs = 0
+                    while (!gotCmd && cmdWaitMs < 8000 && handsFreeState.value) {
+                        delay(150)
+                        cmdWaitMs += 150
+                    }
+                    stopVoiceSafe()
+                    if (!handsFreeState.value) break
+
+                    val cleanedCmd = cmdText.trim()
+                    if (cleanedCmd.isNotBlank()) {
+                        val uType = classifyUtteranceType(cleanedCmd)
+                        addLog("핸즈프리[$uType]", cleanedCmd, Color(0xFFE2E8F0))
+                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleanedCmd")
+                        delay(3000)
+                    } else {
+                        addLog("핸즈프리", "질문이 감지되지 않아 호출 대기 모드로 복귀합니다.", Color(0xFF94A3B8))
+                    }
+                }
+                delay(300)
+            }
+        }
+    }
+
     // 발화 의도(컨디션/페이싱/업힐/회복) 자동 분류
     private fun classifyCoachingIntent(text: String): String = when {
         Regex("(해도 ?될까|타도 ?될까|컨디션|피곤|수면|회복|HRV|무리|쉴까|휴식)").containsMatchIn(text) -> "컨디션/훈련가능판정"
