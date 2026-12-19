@@ -871,16 +871,16 @@ class MainActivity : ComponentActivity() {
         return Regex("(왜|이유|원인|분석|전략|주기화|비교|추천|어떻게|설계|계획|장기|대회|고성|옥천사|피로도|밸런스|수면부채|FTP|CP|W')").containsMatchIn(text)
     }
 
-    // AI 두뇌 모드 + 질문 복잡도에 따른 모델 라우팅
+    // AI 두뇌 모드 + 질문 복잡도에 따른 모델 라우팅 (실제 AI Studio 할당량 최적화)
     private fun resolveTargetModels(eventType: String, detail: String): Pair<String, List<String>> = when (aiBrainModeState.value) {
-        "FLASH" -> "3.8 Flash" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
-        "PRO" -> "2.5 Pro" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
+        "FLASH" -> "3.5 Lite" to listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
+        "PRO" -> "3.8 Flash" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
         else -> {
             val deep = eventType == "RIDER_VOICE_QUESTION" && isDeepQuestion(detail)
             if (deep) {
-                "2.5 Pro(심층)" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
+                "3.8 Flash(심층)" to listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
             } else {
-                "3.8 Flash(기본)" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
+                "3.5 Lite(기본)" to listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
             }
         }
     }
@@ -2372,9 +2372,9 @@ class MainActivity : ComponentActivity() {
 
                         // AI 두뇌 모드 드롭다운
                         val brainOptions = listOf(
-                            "AUTO" to "🤖 스마트 자동 (기본: 3.8 Flash ↔ 심층 질문: 2.5 Pro)",
-                            "FLASH" to "⚡ 빠른 코칭 고정 (Gemini 3.8 Flash)",
-                            "PRO" to "🧠 심층 분석 고정 (Gemini 2.5 Pro)"
+                            "AUTO" to "🤖 스마트 자동 (기본: 3.5 Lite ↔ 심층 질문: 3.8 Flash)",
+                            "FLASH" to "⚡ 빠른 코칭 고정 (Gemini 3.5 Flash Lite · 500회/일)",
+                            "PRO" to "🧠 심층 분석 고정 (Gemini 3.8 Flash · 20회/일)"
                         )
                         val curBrainLabel = brainOptions.firstOrNull { it.first == aiBrainModeState.value }?.second ?: brainOptions.first().second
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
