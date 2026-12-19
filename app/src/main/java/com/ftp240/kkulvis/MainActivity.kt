@@ -69,6 +69,13 @@ import java.util.*
 // 워크아웃 & 코칭 데이터 모델
 data class WorkoutStep(val name: String, val durationSec: Int, val targetWatts: Int, val targetCadence: Int)
 data class WorkoutPlan(val id: String, val name: String, val isFreeRide: Boolean, val steps: List<WorkoutStep>)
+data class ReportScheduleItem(
+    val dayHeader: String,
+    val title: String,
+    val tssText: String,
+    val isDone: Boolean,
+    val isToday: Boolean
+)
 data class OutdoorCourse(
     val id: String,
     val name: String,
@@ -260,8 +267,9 @@ class MainActivity : ComponentActivity() {
     private var cadenceConnectedState = mutableStateOf(false)
     private var assiomaAutoCadenceState = mutableStateOf(false)
     private val scannedBleDevices = mutableStateListOf<ScannedBleDevice>()
-    // 보고서에서 자동 파싱된 오늘의 워크아웃
+    // 보고서에서 자동 파싱된 오늘의 워크아웃 & 주간 훈련 일정
     private var syncedReportWorkoutState = mutableStateOf<WorkoutPlan?>(null)
+    private val syncedScheduleItems = mutableStateListOf<ReportScheduleItem>()
     // 파워 깜빡임(0W/패킷 드롭) 방지용 마지막 유효 수신 시각 및 값
     private var lastValidPowerMs = 0L
     private var lastValidPowerValue = 0
@@ -950,6 +958,42 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // HTML 보고서 [03] 주간 훈련 계획(.day-row)에서 요일/날짜/제목/TSS 전체 파싱
+                    val parsedSchedules = mutableListOf<ReportScheduleItem>()
+                    try {
+                        val rowRegex = Regex("""<div class="day-row([^"]*)"[^>]*>([\s\S]*?)</div>\s*(?=<div class="day-row|</div>\s*<!--)""")
+                        val hdrRegex = Regex("""<div class="day-hdr"[^>]*>([\s\S]*?)</div>""")
+                        val titleRegex = Regex("""<div class="day-title"[^>]*>([\s\S]*?)</div>""")
+                        val tssRegex = Regex("""<div class="day-tss[^"]*"[^>]*>([\s\S]*?)</div>""")
+                        fun stripTags(raw: String): String = raw
+                            .replace(Regex("""<[^>]+>"""), " ")
+                            .replace("&amp;", "&")
+                            .replace("&lt;", "<")
+                            .replace("&gt;", ">")
+                            .replace(Regex("""\s+"""), " ")
+                            .trim()
+
+                        rowRegex.findAll(html).forEach { m ->
+                            val cls = m.groupValues[1]
+                            val body = m.groupValues[2]
+                            val dHdr = stripTags(hdrRegex.find(body)?.groupValues?.get(1) ?: "")
+                            val dTitle = stripTags(titleRegex.find(body)?.groupValues?.get(1) ?: "")
+                            val dTss = stripTags(tssRegex.find(body)?.groupValues?.get(1) ?: "")
+                            if (dHdr.isNotBlank() && dTitle.isNotBlank()) {
+                                val isDone = cls.contains("done") || dHdr.contains("완료")
+                                val isToday = cls.contains("today") || dHdr.contains("오늘")
+                                parsedSchedules.add(ReportScheduleItem(dHdr, dTitle, dTss, isDone, isToday))
+                            }
+                        }
+                    } catch (_: Exception) {}
+
+                    if (parsedSchedules.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            syncedScheduleItems.clear()
+                            syncedScheduleItems.addAll(parsedSchedules)
+                        }
+                    }
+
                     if (parsedWorkoutPlan != null) {
                         withContext(Dispatchers.Main) {
                             syncedReportWorkoutState.value = parsedWorkoutPlan
@@ -1486,164 +1530,49 @@ class MainActivity : ComponentActivity() {
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(activeWorkout.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(6.dp))
-                        if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
-                            val step = activeWorkout.steps[currentStepIdx]
-                            val prog = (effectiveStepSec.toFloat() / step.durationSec.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("[${currentStepIdx + 1}/${activeWorkout.steps.size}] ${step.name}", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("목표 ${step.targetWatts}W · 남은 ${formatSec((step.durationSec - effectiveStepSec).coerceAtLeast(0))}", color = Color(0xFF7DD3FC), fontSize = 11.sp)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { prog },
-                                modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
-                                color = Color(0xFF38BDF8),
-                                trackColor = Color(0xFF1E293B)
-                            )
+                        // 동기화된 보고서 주간 훈련 일정 (언제 타는지 날짜·요일·완료여부 표시)
+                        if (syncedScheduleItems.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = { if (currentStepIdx > 0) { currentStepIdx--; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("◀ 이전", fontSize = 10.sp, color = Color.White) }
-                                OutlinedButton(onClick = { effectiveStepSec += 15 }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("+15초", fontSize = 10.sp, color = Color(0xFF38BDF8)) }
-                                OutlinedButton(onClick = { if (currentStepIdx < activeWorkout.steps.size - 1) { currentStepIdx++; effectiveStepSec = 0 } }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(4.dp)) { Text("다음 ▶", fontSize = 10.sp, color = Color.White) }
-                            }
-                        }
-
-                        // 실내 탭: 시작 / 정지 / 종료 버튼을 워크아웃 카드 내부로 이동
-                        Spacer(Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    if (!isRiding) {
-                                        resetCurrentRideStats()
-                                        syncReportFromGitHub(silent = true)
-                                        isRidingState.value = true
-                                        isPausedState.value = false
-                                        lastBriefSec = elapsedSecState.intValue
-                                        startForegroundCoachingService()
-                                        askGemini("SESSION_START", "실내 워크아웃 시작 (${activeWorkout.name})")
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF020617))
+                                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("🗓️ 보고서 주간 훈련 일정 (${rc.date} 기준)", color = Color(0xFFFBBF24), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                syncedScheduleItems.forEach { item ->
+                                    val rowColor = when {
+                                        item.isToday -> Color(0xFF38BDF8)
+                                        item.isDone -> Color(0xFF34D399)
+                                        else -> Color(0xFFCBD5E1)
                                     }
-                                },
-                                enabled = !isRiding,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669), disabledContainerColor = Color(0xFF1E293B)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) { Text("▶  시작", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (!isRiding) Color.White else Color(0xFF64748B)) }
-
-                            Button(
-                                onClick = {
-                                    isPausedState.value = !isPausedState.value
-                                    voiceManager.speak(if (isPausedState.value) "일시정지합니다." else "재개합니다.")
-                                },
-                                enabled = isRiding,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), disabledContainerColor = Color(0xFF1E293B)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) { Text(if (isPaused) "▶  재개" else "⏸  정지", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color(0xFF07090E) else Color(0xFF64748B)) }
-
-                            Button(
-                                onClick = {
-                                    isRidingState.value = false
-                                    isPausedState.value = false
-                                    stopForegroundCoachingService()
-                                    saveRideToIndividualFile()
-                                    voiceManager.speak("총 ${elapsedSecState.intValue / 60}분 라이딩을 개별 파일로 저장했습니다.")
-                                },
-                                enabled = isRiding,
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48), disabledContainerColor = Color(0xFF1E293B)),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).height(44.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) { Text("■  종료", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color.White else Color(0xFF64748B)) }
-                        }
-                    }
-                } else {
-                    // 네이티브 osmdroid 야외 지도 + 내 위치 버튼 + 코스 선택 + 시작/정지/종료
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF0F1420))
-                            .border(1.dp, Color(0xFFD97706).copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("🗺️ 실시간 야외 지도 (osmdroid)", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "📂 GPX",
-                                    color = Color(0xFF34D399),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFF10B981).copy(alpha = 0.15f))
-                                        .border(1.dp, Color(0xFF34D399).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                        .clickable {
-                                            gpxPickerLauncher.launch(arrayOf("*/*"))
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                                Box {
-                                    Text(
-                                        if (selectedCourse == null || selectedCourse?.id == "none") "코스 선택 ▾" else "코스 변경 ▾",
-                                        color = Color(0xFF38BDF8),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
+                                    val bgColor = when {
+                                        item.isToday -> Color(0xFF0EA5E9).copy(alpha = 0.16f)
+                                        item.isDone -> Color(0xFF10B981).copy(alpha = 0.10f)
+                                        else -> Color.Transparent
+                                    }
+                                    Row(
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(Color(0xFF0EA5E9).copy(alpha = 0.15f))
-                                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
-                                            .clickable { showCourseMenu = true }
-                                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                    DropdownMenu(
-                                        expanded = showCourseMenu,
-                                        onDismissRequest = { showCourseMenu = false },
-                                        modifier = Modifier.background(Color(0xFF0F172A))
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(bgColor)
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        outdoorCourses.forEach { course ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(course.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                        Text(course.summary, color = Color(0xFF94A3B8), fontSize = 10.sp)
-                                                    }
-                                                },
-                                                onClick = {
-                                                    activeOutdoorCourseState.value = course
-                                                    showCourseMenu = false
-                                                    addLog("코스", "야외 코스 설정: ${course.name}", Color(0xFF38BDF8))
-                                                    osmdroidMapViewRef?.let { mv ->
-                                                        if (course.points.isNotEmpty()) {
-                                                            mv.controller.animateTo(course.points.first())
-                                                            mv.controller.setZoom(if (course.points.size > 1) 11.5 else 14.0)
-                                                        }
-                                                        mv.invalidate()
-                                                    }
-                                                }
-                                            )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.dayHeader, color = rowColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                            Text(item.title, color = Color(0xFFE2E8F0), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        if (item.tssText.isNotBlank()) {
+                                            Text(item.tssText, color = rowColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                         }
                                     }
                                 }
                             }
-                        }
-                        if (selectedCourse != null && selectedCourse?.id != "none") {
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "🚩 ${selectedCourse!!.name}",
-                                color = Color(0xFF34D399),
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         Box(
@@ -2352,6 +2281,71 @@ class MainActivity : ComponentActivity() {
                         selectedRideFile = null
                     }) {
                         Text("이 파일 삭제", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        // Google Gemini API 키 입력/저장/테스트 팝업 (누락 복구)
+        if (showApiDialog) {
+            var keyInput by remember(showApiDialog) { mutableStateOf(customApiKeyState.value) }
+            AlertDialog(
+                onDismissRequest = { showApiDialog = false },
+                containerColor = Color(0xFF0F172A),
+                title = {
+                    Text("🔑 Google Gemini API 키 설정", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "현재 상태: ${geminiApiDetailState.value}",
+                            color = if (geminiApiStatusState.value == "ACTIVE") Color(0xFF34D399) else Color(0xFFFBBF24),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        OutlinedTextField(
+                            value = keyInput,
+                            onValueChange = { keyInput = it },
+                            label = { Text("Gemini API Key (AIza...)", fontSize = 11.sp) },
+                            placeholder = { Text("Google AI Studio에서 발급받은 키 입력", fontSize = 11.sp, color = Color(0xFF64748B)) },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "저장된 키는 앱을 종료해도 유지되며, 변경 전까지 활성 상태로 동작합니다.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 10.sp
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        val cleaned = keyInput.trim()
+                        customApiKeyState.value = cleaned
+                        prefs.edit().putString("gemini_api_key", cleaned).apply()
+                        aiEngine = GeminiCoachEngine(cleaned)
+                        showApiDialog = false
+                        testGeminiApiConnection(cleaned, silent = false)
+                    }) {
+                        Text("저장 & 연결 테스트", color = Color(0xFF34D399), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            customApiKeyState.value = ""
+                            prefs.edit().remove("gemini_api_key").putBoolean("gemini_api_active", false).apply()
+                            geminiApiStatusState.value = "UNSET"
+                            geminiApiDetailState.value = "미설정"
+                            showApiDialog = false
+                            addLog("API", "저장된 Gemini API 키가 삭제되었습니다.", Color(0xFFFBBF24))
+                        }) {
+                            Text("삭제", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { showApiDialog = false }) {
+                            Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             )
