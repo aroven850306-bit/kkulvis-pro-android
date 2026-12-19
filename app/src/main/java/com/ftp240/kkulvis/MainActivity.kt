@@ -185,6 +185,11 @@ class MainActivity : ComponentActivity() {
     private var rideTeSum = 0.0
     private var ridePsSum = 0.0
     private var rideDynCount = 0
+    // 최근 3분(180초) 실시간 추세 분석 버퍼 (파워/심박/케이던스/좌측밸런스)
+    private val recentPowerBuf = ArrayDeque<Int>()
+    private val recentHrBuf = ArrayDeque<Int>()
+    private val recentCadBuf = ArrayDeque<Int>()
+    private val recentBalBuf = ArrayDeque<Double>()
     private var activeWorkoutNameForAi = "자유 주행"
     private var activeStepNameForAi = "대기 중"
     private var activeOutdoorCourseState = mutableStateOf<OutdoorCourse?>(null)
@@ -202,6 +207,10 @@ class MainActivity : ComponentActivity() {
         rideTeSum = 0.0
         ridePsSum = 0.0
         rideDynCount = 0
+        recentPowerBuf.clear()
+        recentHrBuf.clear()
+        recentCadBuf.clear()
+        recentBalBuf.clear()
     }
 
     private fun recordLiveSampleForCoaching(pwr: Int, hr: Int) {
@@ -214,11 +223,76 @@ class MainActivity : ComponentActivity() {
             rideTeSum += torqueEffLeftState.doubleValue
             ridePsSum += pedalSmoothLeftState.doubleValue
             rideDynCount++
+
+            recentPowerBuf.addLast(pwr)
+            if (recentPowerBuf.size > 180) recentPowerBuf.removeFirst()
+            recentBalBuf.addLast(balanceLeftState.doubleValue)
+            if (recentBalBuf.size > 180) recentBalBuf.removeFirst()
         }
         if (hr > 0) {
             rideHrSum += hr
             rideHrCount++
             if (hr > rideMaxHr) rideMaxHr = hr
+
+            recentHrBuf.addLast(hr)
+            if (recentHrBuf.size > 180) recentHrBuf.removeFirst()
+        }
+        val cad = cadenceState.intValue
+        if (cad > 0) {
+            recentCadBuf.addLast(cad)
+            if (recentCadBuf.size > 180) recentCadBuf.removeFirst()
+        }
+    }
+
+    // 최근 30초 vs 직전 3분 실시간 추세/시그널 자동 계산
+    private fun buildLiveTrendSignals(): String {
+        if (recentPowerBuf.size < 20) return "- 추세 분석: 데이터 수집 초기 (20초 미만)"
+        val p30 = recentPowerBuf.takeLast(30).average()
+        val p180 = recentPowerBuf.average()
+        val pDiff = p30 - p180
+
+        val h30 = if (recentHrBuf.isNotEmpty()) recentHrBuf.takeLast(30).average() else 0.0
+        val h180 = if (recentHrBuf.isNotEmpty()) recentHrBuf.average() else 0.0
+        val hDiff = h30 - h180
+
+        val c30 = if (recentCadBuf.isNotEmpty()) recentCadBuf.takeLast(30).average() else 0.0
+        val b30 = if (recentBalBuf.isNotEmpty()) recentBalBuf.takeLast(30).average() else 50.0
+
+        val flags = mutableListOf<String>()
+        if (hDiff >= 4.0 && pDiff <= 8.0) flags.add("심박 드리프트 상승(+${String.format(Locale.US, "%.1f", hDiff)}bpm, 피로/탈수 주의)")
+        if (pDiff <= -12.0) flags.add("파워 저하 추세(${String.format(Locale.US, "%.0f", pDiff)}W, 페이싱 점검)")
+        if (pDiff >= 15.0) flags.add("최근 30초 급가속(+${String.format(Locale.US, "%.0f", pDiff)}W, 오버페이스 주의)")
+        if (c30 in 1.0..74.9) flags.add("저케이던스(${String.format(Locale.US, "%.0f", c30)}rpm, 기어 1단 내릴 타이밍)")
+        if (kotlin.math.abs(b30 - 50.0) >= 3.5) {
+            flags.add("좌우 밸런스 쏠림(L ${String.format(Locale.US, "%.1f%%", b30)})")
+        }
+        val flagText = if (flags.isEmpty()) "안정적 리듬 유지 중" else flags.joinToString(" | ")
+        return "- 실시간 추세(30초/3분): 파워 ${String.format(Locale.US, "%.0f", p30)}W/${String.format(Locale.US, "%.0f", p180)}W | 심박 ${String.format(Locale.US, "%.0f", h30)}/${String.format(Locale.US, "%.0f", h180)}bpm | 감지 시그널: $flagText"
+    }
+
+    private fun buildCurrentRideSnapshot(): String {
+        val status = when {
+            isRidingState.value && isPausedState.value -> "라이딩 일시정지"
+            isRidingState.value -> "라이딩 진행 중 (${formatSec(elapsedSecState.intValue)})"
+            powerState.intValue > 0 || hrState.intValue > 0 -> "라이딩 시작 전 (센서 실시간 수신 대기 중)"
+            else -> "라이딩 시작 전 (센서 대기 중)"
+        }
+        val avgP = if (ridePowerCount > 0) (ridePowerSum / ridePowerCount).toInt() else powerState.intValue
+        val avgH = if (rideHrCount > 0) (rideHrSum / rideHrCount).toInt() else hrState.intValue
+        val avgEf = if (avgP > 0 && avgH > 0) String.format(Locale.US, "%.2f", avgP.toFloat() / avgH) else "-"
+        val curL = balanceLeftState.doubleValue
+        val curR = (100.0 - curL).coerceIn(0.0, 100.0)
+        val avgL = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
+        val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
+        val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
+        val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
+
+        return buildString {
+            appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
+            appendLine("- 순간 수치: 파워 ${powerState.intValue}W | 심박 ${hrState.intValue}bpm | 케이던스 ${cadenceState.intValue}rpm | 경사도 ${String.format(Locale.US, "%.1f%%", gradePctState.doubleValue)}")
+            appendLine("- 누적 평균: 파워 ${avgP}W (최대 ${rideMaxPower}W) | 심박 ${avgH}bpm (최대 ${rideMaxHr}bpm) | EF $avgEf")
+            appendLine("- 페달링 역학: L/R ${String.format(Locale.US, "%.1f:%.1f", avgL, avgR)} | TE ${String.format(Locale.US, "%.1f%%", avgTe)} | PS ${String.format(Locale.US, "%.1f%%", avgPs)}")
+            appendLine(buildLiveTrendSignals())
         }
     }
 
@@ -850,33 +924,25 @@ class MainActivity : ComponentActivity() {
                             cmdText = cmd
                             gotCmd = true
                         }
-                    }
-                    var cmdWait = 0
-                    while (!gotCmd && cmdWait < 9000 && handsFreeState.value) {
-                        delay(150)
-                        cmdWait += 150
-                    }
-                    handsFreeStageState.value = "WAKE"
-                    val cleaned = cmdText.replace(wakeRegex, "").trim()
-                    if (cleaned.isNotBlank()) {
-                        val uType = classifyUtteranceType(cleaned)
-                        addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
-                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
-                        delay(5000)
-                    } else {
-                        addLog("핸즈프리", "인식된 질문이 없어 대기 모드로 돌아갑니다.", Color(0xFF94A3B8))
-                        delay(600)
-                    }
-                } else {
-                    stopVoiceSafe()
-                    // 재청취 간격을 줄여 호출 놓침 최소화
-                    delay(350)
-                }
-            }
-        }
+    // 발화 의도(컨디션/페이싱/업힐/회복) 자동 분류
+    private fun classifyCoachingIntent(text: String): String = when {
+        Regex("(해도 ?될까|타도 ?될까|컨디션|피곤|수면|회복|HRV|무리|쉴까|휴식)").containsMatchIn(text) -> "컨디션/훈련가능판정"
+        Regex("(파워|심박|케이던스|페이스|존|와트|속도|세게|살살|올릴까|낮출까|힘들어)").containsMatchIn(text) -> "페이싱/존조절"
+        Regex("(업힐|오르막|경사|고성|옥천사|기어|댄싱|시팅)").containsMatchIn(text) -> "업힐/대회전략"
+        Regex("(물|보급|젤|배고파|쥐|다리가|무거워|밸런스|왼쪽|오른쪽)").containsMatchIn(text) -> "보급/페달링역학"
+        else -> "일반라이딩조언"
     }
 
-    // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 현재 누적 + 페달링 역학 + 경사도) 반영 코칭
+    // 성격별 temperature 최적화
+    private fun toneTemperature(tone: String): Double = when (tone) {
+        "완벽주의" -> 0.3
+        "담백함" -> 0.5
+        "수다형" -> 0.85
+        "다혈질" -> 0.9
+        else -> 0.6
+    }
+
+    // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 현재 누적 + 실시간 추세) 반영 코칭
     private fun askGemini(eventType: String, detail: String) {
         sessionMemory.add("Q($eventType): $detail")
         if (sessionMemory.size > 14) sessionMemory.removeAt(0)
@@ -890,30 +956,38 @@ class MainActivity : ComponentActivity() {
             val engine = GeminiCoachEngine(activeKey)
             val shortTermText = sessionMemory.takeLast(6).joinToString(" | ")
             val fileMemoryText = buildAllRideFilesContextForAi()
+            val intentTag = classifyCoachingIntent(detail)
+
+            val systemPrompt = buildString {
+                appendLine(tonePersonaInstruction(selectedToneState.value))
+                appendLine("[전문 코치 응답 구조 (필수)]")
+                appendLine("1) 첫 문장에 핵심 결론(GO/조절/휴식/유지)을 단정적으로 말하세요.")
+                appendLine("2) 반드시 제공된 실제 데이터(CTL/ATL/TSB/HRV/수면/파워/심박/밸런스/실시간 추세 중 최소 2개)를 근거로 인용하세요.")
+                appendLine("3) 마지막에 지금 당장 실행할 행동 1가지만 간결하게 지시하세요.")
+                appendLine("- 절대 '팀카 무전 끝', '무전 끝', '이상입니다', '오버' 같은 종료 인사를 붙이지 마세요.")
+                appendLine("- 질문 유형: [$intentTag] / 말투: [${selectedToneState.value}]")
+            }
+
             val fullContextPrompt = buildString {
                 appendLine(reportContextState.value.toAiPromptBlock())
                 appendLine(buildCurrentRideSnapshot())
                 if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
                 if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
-                appendLine(tonePersonaInstruction(selectedToneState.value))
-                appendLine("[실시간 코칭 핵심 규칙]")
-                appendLine("- 절대 고정되거나 뻔한 일반론을 말하지 마세요. 반드시 사용자의 질문($detail)에 직접 답하고, 위 [현재 상태 SSOT]·[직전 라이딩]·[현재 라이딩 실시간 상황]의 실제 수치를 최소 2개 이상 근거로 인용하세요.")
-                appendLine("- 라이딩 시작 전(파워 0W/심박 0bpm)에는 '현재 0W입니다'라고 기계적으로 반복하지 말고, 오늘의 백그라운드 컨디션(CTL/ATL/TSB/준비도/수면)과 선택한 워크아웃을 바탕으로 '오늘 훈련을 어떻게 시작할지' 조언하세요.")
-                appendLine("- 입력이 [의문문]이면 결론과 근거를 먼저 답하고, [평서문]이면 상태 보고/감정으로 이해하고 공감과 실전 코칭 피드백으로 반응하세요.")
-                appendLine("- 답변의 마지막에 '팀카 무전 끝', '무전 끝', '이상입니다', '오버', '수신 완료' 같은 종료 인사를 절대 붙이지 마세요.")
             }
 
             val reply = engine.askCoach(
                 eventType = eventType,
-                detail = "[필수 말투: ${selectedToneState.value}] $detail",
+                detail = "[$intentTag] $detail",
                 reportSummary = fullContextPrompt,
                 power = powerState.intValue,
                 hr = hrState.intValue,
-                cadence = cadenceState.intValue
+                cadence = cadenceState.intValue,
+                systemPrompt = systemPrompt,
+                temperature = toneTemperature(selectedToneState.value)
             )
-            val isFallback = reply.contains("리듬을 유지하세요")
-            if (isFallback) {
-                addLog("API경고", "Gemini 실제 응답 대신 기본 문구가 반환되었습니다. (GeminiCoachEngine.kt의 모델명/네트워크/API 키 확인 필요)", Color(0xFFFB7185))
+            if (reply.startsWith("[API 오류]")) {
+                addLog("API오류", reply, Color(0xFFFB7185))
+                return@launch
             }
             sessionMemory.add("A: $reply")
             addLog("꿀비스", reply, Color(0xFFFBBF24))
