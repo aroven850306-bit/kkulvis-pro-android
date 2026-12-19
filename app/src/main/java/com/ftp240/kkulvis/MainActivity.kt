@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Xml
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -877,8 +878,28 @@ class MainActivity : ComponentActivity() {
             val intent = Intent(this, CoachingForegroundService::class.java).apply {
                 action = CoachingForegroundService.ACTION_STOP
             }
-            startService(intent)
+            try {
+                startService(intent)
+            } catch (_: Exception) {
+                // 백그라운드에서는 startService가 막힐 수 있으므로 직접 종료
+                try { stopService(Intent(this, CoachingForegroundService::class.java)) } catch (_: Exception) {}
+            }
         }
+    }
+
+    // 배터리 최적화(절전)에서 꿀비스를 제외해 달라고 요청 — 화면 꺼짐 중 마이크/센서가 끊기지 않도록
+    private fun requestIgnoreBatteryOptimizationsIfNeeded() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (pm.isIgnoringBatteryOptimizations(packageName)) return
+            if (prefs.getBoolean("battery_opt_asked", false)) return
+            prefs.edit().putBoolean("battery_opt_asked", true).apply()
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+            addLog("핸즈프리", "화면이 꺼져도 듣도록 '배터리 최적화 제외'를 허용해 주세요.", Color(0xFFFBBF24))
+        } catch (_: Exception) {}
     }
 
     // 발화 의도(컨디션/페이싱/업힐/회복) 자동 분류
@@ -952,6 +973,8 @@ class MainActivity : ComponentActivity() {
     private fun startHandsFreeWakeLoop() {
         cancelAllVoiceLoops()
         handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
+            var fastFailCount = 0   // 마이크가 바로 막혀 빈 결과가 연달아 오는 횟수
+            var warnedBlocked = false
             while (handsFreeState.value) {
                 handsFreeStageState.value = "WAKE"
                 var heard = ""
@@ -968,6 +991,24 @@ class MainActivity : ComponentActivity() {
                 }
                 stopVoiceSafe()
                 if (!handsFreeState.value) break
+
+                // 화면 꺼짐/백그라운드에서 마이크가 막히면 인식기가 즉시 오류를 냄 →
+                // 0.3초마다 헛도는 것을 막고(배터리 보호) 점점 간격을 늘려 재시도
+                val listenMs = System.currentTimeMillis() - startMs
+                if (heard.isBlank() && listenMs < 1500L) {
+                    fastFailCount++
+                    if (fastFailCount >= 6 && !warnedBlocked) {
+                        warnedBlocked = true
+                        addLog(
+                            "핸즈프리",
+                            "화면 꺼짐 상태에서 마이크가 막히고 있습니다(오류 ${voiceManager.lastErrorCode}). 설정 > 앱 > 꿀비스 > 배터리 '제한 없음'으로 바꿔 주세요.",
+                            Color(0xFFFB7185)
+                        )
+                    }
+                    delay((fastFailCount * 1000L).coerceAtMost(5000L))
+                    continue
+                }
+                fastFailCount = 0
 
                 // 설정한 호출어 + 비슷한 발음(굴비스/쿨비스/을비스/꿀비 등)을 자동으로 인식
                 val wakeMatch = WakeWordMatcher.find(heard, WakeWordMatcher.parse(wakeWordState.value))
@@ -2388,6 +2429,7 @@ class MainActivity : ComponentActivity() {
                                     handsFreeStageState.value = "WAKE"
                                     // 2. 화면 꺼짐/백그라운드에서도 마이크가 유지되도록 포그라운드 서비스 + WakeLock 즉시 가동
                                     startForegroundCoachingService()
+                                    requestIgnoreBatteryOptimizationsIfNeeded()
                                     addLog("핸즈프리", "ON (백그라운드 유지) — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
