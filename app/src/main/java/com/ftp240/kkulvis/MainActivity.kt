@@ -977,6 +977,11 @@ class MainActivity : ComponentActivity() {
             var warnedBlocked = false
             while (handsFreeState.value) {
                 handsFreeStageState.value = "WAKE"
+                // 코치가 말하는 중(정기 브리핑 등)에는 마이크를 켜지 않음 → 말 끊김·자기 목소리 인식 방지
+                if (voiceManager.isSpeaking()) {
+                    waitUntilSpeechDone()
+                    continue
+                }
                 var heard = ""
                 var done = false
                 voiceManager.startListening { spoken ->
@@ -1025,8 +1030,9 @@ class MainActivity : ComponentActivity() {
 
                 if (question.length < 2) {
                     handsFreeStageState.value = "COMMAND"
-                    voiceManager.speak("예! 후니훈.")
-                    delay(1300) // 대답 음성이 마이크에 다시 잡히지 않도록 잠깐 대기
+                    voiceManager.speak("네! 후니훈.", interrupt = true)
+                    // 대답이 완전히 끝난 뒤에 마이크를 켬 (내 대답 소리를 질문으로 착각하지 않도록)
+                    waitUntilSpeechDone(maxMs = 4000L)
                     if (!handsFreeState.value) break
 
                     var gotQuestion = false
@@ -1049,10 +1055,15 @@ class MainActivity : ComponentActivity() {
                 if (question.isNotBlank()) {
                     val uType = classifyUtteranceType(question)
                     addLog("질문[$uType]", question, Color(0xFFE2E8F0))
-                    askGemini("RIDER_VOICE_QUESTION", "[$uType] $question")
-                    delay(1500)
+                    handsFreeStageState.value = "ANSWER"
+                    // 답변을 받아오고(join) 끝까지 읽을 때까지 기다린 뒤 다시 호출어 대기
+                    askGemini("RIDER_VOICE_QUESTION", "[$uType] $question").join()
+                    waitUntilSpeechDone()
+                    handsFreeStageState.value = "WAKE"
                 } else {
                     addLog("핸즈프리", "질문이 인식되지 않았습니다. 다시 호출해 주세요.", Color(0xFFFBBF24))
+                    voiceManager.speak("잘 못 들었어요. 다시 불러 주세요.", interrupt = true)
+                    waitUntilSpeechDone(maxMs = 4000L)
                 }
                 delay(400)
             }
@@ -1123,8 +1134,19 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 코치 음성이 끝날 때까지 대기 (말 시작 지연을 고려해 잠깐 기다린 뒤 확인)
+    private suspend fun waitUntilSpeechDone(maxMs: Long = 90_000L) {
+        delay(300)
+        val start = System.currentTimeMillis()
+        while (voiceManager.isSpeaking() && System.currentTimeMillis() - start < maxMs) {
+            delay(150)
+        }
+        delay(350) // 스피커 잔향이 마이크에 잡히지 않도록 여유
+    }
+
     // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 일상 대화 + 현재 누적 + 실시간 추세) 반영 코칭
-    private fun askGemini(eventType: String, detail: String) {
+    // 반환값 Job: 핸즈프리 루프가 답변이 올 때까지 기다릴 수 있도록
+    private fun askGemini(eventType: String, detail: String): Job {
         val isCycling = isCyclingQuestion(eventType, detail)
         val effectiveEventType = if (isCycling) eventType else "GENERAL_CHAT"
 
@@ -1135,7 +1157,7 @@ class MainActivity : ComponentActivity() {
             appendDailyChatLog("USER", detail)
         }
 
-        lifecycleScope.launch {
+        return lifecycleScope.launch {
             val activeKey = customApiKeyState.value.ifBlank { BuildConfig.GEMINI_API_KEY }.trim()
             if (activeKey.isBlank()) {
                 addLog("API오류", "저장된 Gemini API 키가 없습니다. [센서 & 설정]에서 키를 입력해 주세요.", Color(0xFFFB7185))
@@ -2387,6 +2409,7 @@ class MainActivity : ComponentActivity() {
                                     handsFreeState.value = false
                                     cancelAllVoiceLoops()
                                     isListeningState.value = true
+                                    voiceManager.stopSpeaking() // 코치가 말하는 중이면 끊고 내 말을 먼저 들음
                                     addLog("무전", "마이크 준비 중... 잠시 후 말씀해 주세요.", Color(0xFF818CF8))
                                     pttJob = lifecycleScope.launch(Dispatchers.Main) {
                                         // 안드로이드 OS가 이전 마이크 점유를 완전히 해제하도록 충분히 대기
@@ -2430,7 +2453,7 @@ class MainActivity : ComponentActivity() {
                                     // 2. 화면 꺼짐/백그라운드에서도 마이크가 유지되도록 포그라운드 서비스 + WakeLock 즉시 가동
                                     startForegroundCoachingService()
                                     requestIgnoreBatteryOptimizationsIfNeeded()
-                                    addLog("핸즈프리", "ON (백그라운드 유지) — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
+                                    addLog("핸즈프리", "ON (백그라운드 유지) — '${wakeWordState.value}' 부르면 \"네! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
@@ -2453,6 +2476,7 @@ class MainActivity : ComponentActivity() {
                                 when {
                                     !handsFreeOn -> "🎧 핸즈프리:OFF"
                                     handsFreeStage == "COMMAND" -> "🟡 듣는중..."
+                                    handsFreeStage == "ANSWER" -> "🗣️ 답변중..."
                                     else -> "🎧 핸즈프리 대기"
                                 },
                                 fontSize = 10.sp, fontWeight = FontWeight.Bold,
