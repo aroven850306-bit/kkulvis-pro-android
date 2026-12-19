@@ -239,16 +239,16 @@ class MainActivity : ComponentActivity() {
         val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
             val ok = reply.isNotBlank() && !reply.contains("리듬을 유지하세요") && !reply.startsWith("[API오류]")
             if (ok) {
-                geminiApiStatusState.value = "ACTIVE"
-                geminiApiDetailState.value = "활성 (실시간 Gemini 응답 확인됨)"
-                prefs.edit().putBoolean("gemini_api_active", true).apply()
-                if (!silent) addLog("API", "Gemini API 실시간 연결 확인 완료", Color(0xFF34D399))
-            } else {
-                geminiApiStatusState.value = "ERROR"
-                geminiApiDetailState.value = "응답 실패 (키/모델명/네트워크 확인 필요)"
-                prefs.edit().putBoolean("gemini_api_active", false).apply()
-                if (!silent) addLog("API", "연결 테스트 실패: ${reply.take(80)}", Color(0xFFFB7185))
-            }
+        val avgBal = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
+        val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
+        val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
+        val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
+
+        return buildString {
+            appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
+            appendLine("- 순간 수치: 파워 ${powerState.intValue}W | 심박 ${hrState.intValue}bpm | 케이던스 ${cadenceState.intValue}rpm | 경사도 ${String.format(Locale.US, "%.1f%%", gradePctState.doubleValue)}")
+            appendLine("- 누적 평균: 파워 ${avgP}W (최대 ${rideMaxPower}W) | 심박 ${avgH}bpm (최대 ${rideMaxHr}bpm) | EF $avgEf")
+            appendLine("- 페달링 역학: L/R ${String.format(Locale.US, "%.1f:%.1f", avgL, avgR)} | TE ${String.format(Locale.US, "%.1f%%", avgTe)} | PS ${String.format(Locale.US, "%.1f%%", avgPs)}")
         }
     }
 
