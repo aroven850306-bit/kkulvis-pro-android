@@ -6,12 +6,15 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class VoiceCoachManager(private val context: Context) {
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -19,6 +22,7 @@ class VoiceCoachManager(private val context: Context) {
     private var speechRecognizer: SpeechRecognizer? = null
     private var scoStartedByUs = false
     private var previousAudioMode = AudioManager.MODE_NORMAL
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     // 설정에 저장된 호출어 목록 (MainActivity에서 갱신). 비슷한 발음은 WakeWordMatcher가 자동 인식
     var wakeWords: List<String> = listOf("꿀비스")
@@ -44,13 +48,13 @@ class VoiceCoachManager(private val context: Context) {
         return SpeechRecognizer.createSpeechRecognizer(context)
     }
 
+    private val speechAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                .build()
-        )
+        .setAudioAttributes(speechAttributes)
         .build()
 
     init {
@@ -58,20 +62,127 @@ class VoiceCoachManager(private val context: Context) {
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.KOREAN
                 tts?.setSpeechRate(1.02f)
+                tts?.setAudioAttributes(speechAttributes)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
-                    override fun onDone(utteranceId: String?) { audioManager.abandonAudioFocusRequest(focusRequest) }
-                    override fun onError(utteranceId: String?) { audioManager.abandonAudioFocusRequest(focusRequest) }
+                    override fun onDone(utteranceId: String?) { onChunkFinished() }
+                    // (두 인자짜리 onError는 기본 구현이 이 함수를 다시 부르므로 따로 재정의하지 않음 — 이중 카운트 방지)
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) { onChunkFinished() }
                 })
             }
         }
     }
 
-    fun speak(text: String) {
-        audioManager.requestAudioFocus(focusRequest)
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "kkulvis_utterance")
+    // ── 말하기 ──────────────────────────────────────────────
+    // 끊김 방지 ①: 예전에는 매번 QUEUE_FLUSH라서 정기 브리핑·단계 전환 안내가 들어오면
+    //              읽던 답변이 중간에 잘렸음 → 이제 기본은 앞 말이 끝난 뒤 이어서(QUEUE_ADD) 말함
+    // 끊김 방지 ②: 긴 답변은 문장 단위로 나눠서 읽음 (TTS 엔진 길이 제한·중간 멈춤 방지)
+    private val pendingChunks = AtomicInteger(0)
+    private var utteranceSeq = 0
+
+    private fun onChunkFinished() {
+        if (pendingChunks.decrementAndGet() <= 0) {
+            pendingChunks.set(0)
+            audioManager.abandonAudioFocusRequest(focusRequest)
+        }
     }
 
+    /** 지금 말하고 있거나 읽을 문장이 남아 있으면 true */
+    fun isSpeaking(): Boolean = pendingChunks.get() > 0 || tts?.isSpeaking == true
+
+    /**
+     * @param interrupt true면 읽던 말을 끊고 바로 말함 ("네! 후니훈." 같은 호출 응답)
+     *                  false(기본)면 앞의 말이 끝난 뒤 이어서 말함
+     */
+    fun speak(text: String, interrupt: Boolean = false) {
+        val engine = tts ?: return
+        val chunks = splitForSpeech(text)
+        if (chunks.isEmpty()) return
+        unmuteBeepNow() // 혹시 효과음 숨김 중이면 즉시 해제 (말소리가 묻히지 않게)
+        if (interrupt) {
+            try { engine.stop() } catch (_: Exception) {}
+            pendingChunks.set(0)
+        }
+        audioManager.requestAudioFocus(focusRequest)
+        chunks.forEachIndexed { i, chunk ->
+            pendingChunks.incrementAndGet()
+            val mode = if (interrupt && i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val result = engine.speak(chunk, mode, null, "kkulvis_${utteranceSeq++}")
+            if (result != TextToSpeech.SUCCESS) onChunkFinished()
+        }
+    }
+
+    /** 말하던 것을 즉시 멈춤 (즉시무전 버튼을 눌렀을 때 등) */
+    fun stopSpeaking() {
+        try { tts?.stop() } catch (_: Exception) {}
+        pendingChunks.set(0)
+        audioManager.abandonAudioFocusRequest(focusRequest)
+    }
+
+    // 문장 끝(. ! ? …)에서 나누고, 180자가 넘는 덩어리는 한 번 더 자름. 마크다운 기호는 읽지 않음
+    private fun splitForSpeech(text: String): List<String> {
+        val clean = text
+            .replace(Regex("[*#`_>|]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (clean.isEmpty()) return emptyList()
+        val sentences = clean.split(Regex("(?<=[.!?。…])\\s+")).filter { it.isNotBlank() }
+        val out = mutableListOf<String>()
+        val buf = StringBuilder()
+        for (s in sentences) {
+            if (buf.isNotEmpty() && buf.length + s.length + 1 > 180) {
+                out.add(buf.toString().trim())
+                buf.clear()
+            }
+            if (s.length > 180) {
+                s.chunked(180).forEach { out.add(it.trim()) }
+            } else {
+                buf.append(s).append(' ')
+            }
+        }
+        if (buf.isNotBlank()) out.add(buf.toString().trim())
+        return out
+    }
+
+    // ── '따릉' 효과음 끄기 ────────────────────────────────────
+    // 음성 인식기가 켜지고 꺼질 때 내는 효과음은 앱에서 직접 끌 수 없어서,
+    // 그 순간(시작/종료 직후 0.5초 정도)만 소리를 잠깐 음소거해서 숨김.
+    // 계속 음소거하면 음악·내비 소리까지 막히므로 짧게만 막음.
+    var muteRecognizerBeep = true
+    private val beepStreams = intArrayOf(
+        AudioManager.STREAM_MUSIC,
+        AudioManager.STREAM_SYSTEM,
+        AudioManager.STREAM_NOTIFICATION
+    )
+    private var beepMuted = false
+    private val unmuteRunnable = Runnable { unmuteBeepNow() }
+
+    private fun muteBeep() {
+        if (!muteRecognizerBeep || isSpeaking()) return
+        mainHandler.removeCallbacks(unmuteRunnable)
+        if (beepMuted) return
+        beepStreams.forEach {
+            try { audioManager.adjustStreamVolume(it, AudioManager.ADJUST_MUTE, 0) } catch (_: Exception) {}
+        }
+        beepMuted = true
+    }
+
+    private fun unmuteBeepLater(delayMs: Long) {
+        mainHandler.removeCallbacks(unmuteRunnable)
+        mainHandler.postDelayed(unmuteRunnable, delayMs)
+    }
+
+    private fun unmuteBeepNow() {
+        mainHandler.removeCallbacks(unmuteRunnable)
+        if (!beepMuted) return
+        beepStreams.forEach {
+            try { audioManager.adjustStreamVolume(it, AudioManager.ADJUST_UNMUTE, 0) } catch (_: Exception) {}
+        }
+        beepMuted = false
+    }
+
+    // ── 블루투스 이어폰 마이크 ──────────────────────────────────
     private fun enableBluetoothMicIfAvailable() {
         try {
             val hasBtMic = audioManager.availableCommunicationDevices.any {
@@ -105,7 +216,9 @@ class VoiceCoachManager(private val context: Context) {
         }
     }
 
+    // ── 듣기 ───────────────────────────────────────────────
     fun startListening(emitOnWake: Boolean = true, onResult: (String) -> Unit) {
+        muteBeep()                 // 시작 '따릉' 숨김
         stopListening()
         enableBluetoothMicIfAvailable()
 
@@ -114,6 +227,8 @@ class VoiceCoachManager(private val context: Context) {
         fun emitOnce(text: String) {
             if (delivered) return
             delivered = true
+            muteBeep()             // 종료 '따릉' 숨김
+            unmuteBeepLater(600)
             restoreAudioRouting()
             onResult(text)
         }
@@ -125,11 +240,11 @@ class VoiceCoachManager(private val context: Context) {
                     lastErrorCode = 0
                     emitOnce(text)
                 }
-                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onReadyForSpeech(params: Bundle?) { unmuteBeepLater(450) }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
-                override fun onEndOfSpeech() {}
+                override fun onEndOfSpeech() { muteBeep() }
                 override fun onError(error: Int) {
                     lastErrorCode = error
                     // 온디바이스 인식기에서 언어 미지원/서버·클라이언트 오류가 나면 다음부터 일반 인식기로 전환
@@ -188,6 +303,8 @@ class VoiceCoachManager(private val context: Context) {
 
     fun release() {
         stopListening()
+        unmuteBeepNow()
+        stopSpeaking()
         tts?.shutdown()
     }
 }
