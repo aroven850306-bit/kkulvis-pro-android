@@ -237,11 +237,6 @@ class MainActivity : ComponentActivity() {
         val avgL = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
         val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
         val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
-            val ok = reply.isNotBlank() && !reply.contains("리듬을 유지하세요") && !reply.startsWith("[API오류]")
-            if (ok) {
-        val avgBal = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
-        val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
-        val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
         val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
 
         return buildString {
