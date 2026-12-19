@@ -74,7 +74,8 @@ data class ReportScheduleItem(
     val title: String,
     val tssText: String,
     val isDone: Boolean,
-    val isToday: Boolean
+    val isToday: Boolean,
+    val workoutPlan: WorkoutPlan? = null
 )
 data class OutdoorCourse(
     val id: String,
@@ -901,70 +902,56 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (l1.has("hrv_today") && !l1.isNull("hrv_today")) {
                                     jsonHrv = "${l1.optDouble("hrv_today").toInt()}ms (7일 평균 ${l1.optDouble("hrv_7d_avg", 0.0)}ms)"
-                                }
-                                if (l1.has("rhr_today") && !l1.isNull("rhr_today")) {
-                                    jsonRhr = "${l1.optDouble("rhr_today").toInt()}bpm (7일 평균 ${l1.optDouble("rhr_7d_avg", 0.0)}bpm)"
-                                }
-                                val lf = l1.optJSONObject("load_focus_3")?.optJSONObject("ratios_pct")
-                                if (lf != null) {
-                                    loadFocusTxt = "저유산소 ${lf.optDouble("low_aerobic_pct")}% / 고유산소 ${lf.optDouble("high_aerobic_pct")}% / 무산소 ${lf.optDouble("anaerobic_pct")}%"
-                                }
-                            }
-                            if (l2 != null) {
-                                weeklyTxt = "7일 누적 ${l2.optDouble("tss_7d")} / 목표 ${l2.optDouble("weekly_target_tss")} TSS (${l2.optDouble("tss_achievement_pct")}%) | Monotony ${l2.optDouble("monotony_7d")} | Strain ${l2.optDouble("strain_7d")}"
-                            }
-                            if (l3 != null) {
-                                monthlyTxt = "28일 평균 EF ${l3.optDouble("ef_28d_avg")} | 28일 최고 NP ${l3.optDouble("peak_np_28d")}W"
-                            }
-                            if (l4 != null && b != null) {
-                                eventTxt = "D-${b.optInt("days_to_event", 106)} | 현재 체중 ${l4.optDouble("current_weight_kg")}kg (${l4.optDouble("current_wkg")} W/kg) → 목표 ${b.optDouble("target_weight_kg")}kg (${l4.optDouble("target_wkg")} W/kg)"
-                            }
+                    // HTML 보고서 [03] 주간 훈련 계획(.day-row) 및 WORKOUT_BLUEPRINTS 파싱
+                    val parsedBlueprints = mutableMapOf<String, WorkoutPlan>()
+                    try {
+                        val bpBlockMatch = Regex("""const\s+WORKOUT_BLUEPRINTS\s*=\s*(\{[\s\S]*?\});\s*(?=\n\s*(?:let|const|var|function)\b)""").find(html)
+                        if (bpBlockMatch != null) {
+                            val bpBody = bpBlockMatch.groupValues[1]
+                            val entryRegex = Regex("""['"]?([a-zA-Z0-9_-]+)['"]?\s*:\s*\{([\s\S]*?)\n\s*\}""")
+                            entryRegex.findAll(bpBody).forEach { em ->
+                                val key = em.groupValues[1]
+                                val body = em.groupValues[2]
+                                val nameMatch = Regex("""name\s*:\s*['"]([^'"]+)['"]""").find(body)?.groupValues?.get(1) ?: key
+                                val steps = mutableListOf<WorkoutStep>()
+                                val stepRegex = Regex("""\{[^}]*type\s*:\s*['"]([^'"]+)['"][^}]*\}""")
+                                stepRegex.findAll(body).forEach { sm ->
+                                    val sObj = sm.value
+                                    val type = sm.groupValues[1]
+                                    val label = Regex("""(?:label|name)\s*:\s*['"]([^'"]+)['"]""").find(sObj)?.groupValues?.get(1) ?: type
+                                    val dur = Regex("""durationSec\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val pwrPct = Regex("""power\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
+                                    val onPwrPct = Regex("""onPower\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
+                                    val offPwrPct = Regex("""offPower\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
+                                    val onDur = Regex("""onDuration\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val offDur = Regex("""offDuration\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val repeat = Regex("""repeat\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                                    val cad = Regex("""cadence\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 88
 
-                            // 오늘 보고서에 포함된 워크아웃 블록 자동 추출
-                            val todayWo = l1?.optJSONObject("today_workout") ?: root.optJSONObject("today_workout")
-                            val blocksArr = todayWo?.optJSONArray("blocks") ?: todayWo?.optJSONArray("steps")
-                            if (todayWo != null && blocksArr != null && blocksArr.length() > 0) {
-                                val stepList = mutableListOf<WorkoutStep>()
-                                for (i in 0 until blocksArr.length()) {
-                                    val blk = blocksArr.optJSONObject(i) ?: continue
-                                    val bName = blk.optString("name", "블록 ${i + 1}")
-                                    val bDur = blk.optInt("duration_sec", blk.optInt("duration_min", 5) * 60)
-                                    val bWatts = blk.optInt("target_watts", 130)
-                                    val bCad = blk.optInt("target_cadence", 88)
-                                    stepList.add(WorkoutStep(bName, bDur.coerceAtLeast(30), bWatts, bCad))
+                                    if (type.equals("IntervalsT", ignoreCase = true) && onDur != null && offDur != null) {
+                                        for (r in 1..repeat) {
+                                            steps.add(WorkoutStep("$label 온 ($r/$repeat)", onDur, ((onPwrPct ?: 1.0) * 197.0).toInt(), cad))
+                                            steps.add(WorkoutStep("$label 회복 ($r/$repeat)", offDur, ((offPwrPct ?: 0.55) * 197.0).toInt(), 85))
+                                        }
+                                    } else if (dur != null && dur > 0) {
+                                        val w = ((pwrPct ?: 0.65) * 197.0).toInt()
+                                        steps.add(WorkoutStep(label, dur, w, cad))
+                                    }
                                 }
-                                if (stepList.isNotEmpty()) {
-                                    val woTitle = todayWo.optString("name", "오늘의 보고서 워크아웃")
-                                    parsedWorkoutPlan = WorkoutPlan("report_today", "📄 [$jsonDate 보고서] $woTitle", false, stepList)
+                                if (steps.isNotEmpty()) {
+                                    parsedBlueprints[key] = WorkoutPlan("bp_$key", nameMatch, false, steps)
                                 }
                             }
-                        } catch (_: Exception) {}
-                    }
-
-                    // JSON에 블록이 없으면 HTML 본문에서 당일 워크아웃 제목/블록 간단 보조 파싱
-                    if (parsedWorkoutPlan == null) {
-                        val todayWoMatch = Regex("""오늘의\s*워크아웃[^<]*[:：]\s*([^<\n]+)""").find(html)?.groupValues?.get(1)?.trim()
-                        if (!todayWoMatch.isNullOrBlank()) {
-                            parsedWorkoutPlan = WorkoutPlan(
-                                id = "report_html_today",
-                                name = "📄 [$jsonDate 보고서] $todayWoMatch",
-                                isFreeRide = false,
-                                steps = listOf(
-                                    WorkoutStep("1단계 워밍업", 600, 120, 88),
-                                    WorkoutStep("2단계 메인 세트 ($todayWoMatch)", 1800, 185, 90),
-                                    WorkoutStep("3단계 쿨다운", 480, 100, 85)
-                                )
-                            )
                         }
-                    }
+                    } catch (_: Exception) {}
 
-                    // HTML 보고서 [03] 주간 훈련 계획(.day-row)에서 요일/날짜/제목/TSS 전체 파싱
                     val parsedSchedules = mutableListOf<ReportScheduleItem>()
                     try {
                         val rowRegex = Regex("""<div class="day-row([^"]*)"[^>]*>([\s\S]*?)</div>\s*(?=<div class="day-row|</div>\s*<!--)""")
                         val hdrRegex = Regex("""<div class="day-hdr"[^>]*>([\s\S]*?)</div>""")
                         val titleRegex = Regex("""<div class="day-title"[^>]*>([\s\S]*?)</div>""")
                         val tssRegex = Regex("""<div class="day-tss[^"]*"[^>]*>([\s\S]*?)</div>""")
+                        val dlRegex = Regex("""downloadWorkoutZwo\(\s*['"]([^'"]+)['"]\s*\)""")
                         fun stripTags(raw: String): String = raw
                             .replace(Regex("""<[^>]+>"""), " ")
                             .replace("&amp;", "&")
@@ -979,10 +966,19 @@ class MainActivity : ComponentActivity() {
                             val dHdr = stripTags(hdrRegex.find(body)?.groupValues?.get(1) ?: "")
                             val dTitle = stripTags(titleRegex.find(body)?.groupValues?.get(1) ?: "")
                             val dTss = stripTags(tssRegex.find(body)?.groupValues?.get(1) ?: "")
+                            val bpKey = dlRegex.find(body)?.groupValues?.get(1)
                             if (dHdr.isNotBlank() && dTitle.isNotBlank()) {
                                 val isDone = cls.contains("done") || dHdr.contains("완료")
                                 val isToday = cls.contains("today") || dHdr.contains("오늘")
-                                parsedSchedules.add(ReportScheduleItem(dHdr, dTitle, dTss, isDone, isToday))
+                                val linkedPlan = if (bpKey != null) {
+                                    parsedBlueprints[bpKey]?.copy(
+                                        id = "sched_${dHdr.hashCode()}",
+                                        name = "📄 [$dHdr] $dTitle"
+                                    )
+                                } else {
+                                    null
+                                }
+                                parsedSchedules.add(ReportScheduleItem(dHdr, dTitle, dTss, isDone, isToday, linkedPlan))
                             }
                         }
                     } catch (_: Exception) {}
@@ -991,6 +987,11 @@ class MainActivity : ComponentActivity() {
                         withContext(Dispatchers.Main) {
                             syncedScheduleItems.clear()
                             syncedScheduleItems.addAll(parsedSchedules)
+                        }
+                        // 오늘 날짜에 연결된 워크아웃이 있으면 자동 기본 선택
+                        val todayPlan = parsedSchedules.firstOrNull { it.isToday && it.workoutPlan != null }?.workoutPlan
+                        if (todayPlan != null) {
+                            parsedWorkoutPlan = todayPlan
                         }
                     }
 
@@ -1550,11 +1551,17 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 },
                                                 onClick = {
-                                                    selectedWorkoutIdx = 0
-                                                    currentStepIdx = 0
-                                                    effectiveStepSec = 0
-                                                    showWorkoutMenu = false
-                                                    addLog("워크아웃", "일정 확인: ${item.dayHeader} - ${item.title}", rowColor)
+                                                    if (item.workoutPlan != null) {
+                                                        syncedReportWorkoutState.value = item.workoutPlan
+                                                        selectedWorkoutIdx = 0
+                                                        currentStepIdx = 0
+                                                        effectiveStepSec = 0
+                                                        showWorkoutMenu = false
+                                                        addLog("워크아웃", "일정 스왑 실행: ${item.dayHeader} - ${item.title} (${item.workoutPlan.steps.size}단계)", rowColor)
+                                                    } else {
+                                                        showWorkoutMenu = false
+                                                        addLog("워크아웃", "${item.dayHeader}: 연결된 워크아웃 파일(.zwo)이 없는 일정입니다.", Color(0xFFFBBF24))
+                                                    }
                                                 }
                                             )
                                         }
