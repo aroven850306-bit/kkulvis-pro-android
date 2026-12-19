@@ -1009,56 +1009,7 @@ class MainActivity : ComponentActivity() {
                 activeStepNameForAi = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
                     activeWorkout.steps[currentStepIdx].name
                 } else {
-                    // 네이티브 osmdroid 야외 지도 (고성 업힐 경로 제거, 순수 기준 위치 표시)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0xFF0F1420))
-                            .border(1.dp, Color(0xFFD97706).copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("🗺️ 실시간 야외 지도 (osmdroid)", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("창원/마산 내서 기준 · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(200.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
-                        ) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    MapView(ctx).apply {
-                                        setTileSource(TileSourceFactory.MAPNIK)
-                                        setMultiTouchControls(true)
-                                        controller.setZoom(14.0)
-
-                                        val startPoint = GeoPoint(35.228, 128.508)
-                                        controller.setCenter(startPoint)
-
-                                        val marker = Marker(this).apply {
-                                            position = startPoint
-                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                                            title = "현재 기준 위치"
-                                        }
-                                        overlays.add(marker)
-                                    }
-                                },
-                                update = { mapView ->
-                                    mapView.invalidate()
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                    }
+                    "야외/자유 주행"
                 }
 
                 Spacer(Modifier.height(8.dp))
@@ -1188,7 +1139,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    // 순수 Jetpack Compose Canvas 야외 지도 (WebView 의존성 0%, 즉시 100% 선명 표시)
+                    // 네이티브 osmdroid 야외 지도 (고성 업힐 경로 제거, 순수 기준 위치 표시)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1197,77 +1148,45 @@ class MainActivity : ComponentActivity() {
                             .border(1.dp, Color(0xFFD97706).copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                             .padding(10.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("🗺️ 실시간 야외 코스 지도 · 클라임 모드", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("고성 9.4% · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("🗺️ 실시간 야외 지도 (osmdroid)", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("창원/마산 내서 기준 · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         }
                         Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(175.dp)
+                                .height(200.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF0B1120))
                                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
                         ) {
-                            Canvas(modifier = Modifier.fillMaxSize().padding(8.dp)) {
-                                val w = size.width
-                                val h = size.height
-                                for (i in 1..5) {
-                                    val y = h * (i / 6f)
-                                    drawLine(Color(0xFF1E293B), Offset(0f, y), Offset(w, y), strokeWidth = 1.5f)
-                                }
-                                for (i in 1..7) {
-                                    val x = w * (i / 8f)
-                                    drawLine(Color(0xFF1E293B), Offset(x, 0f), Offset(x, h), strokeWidth = 1.5f)
-                                }
-                                val contour = Path().apply {
-                                    moveTo(0f, h * 0.72f)
-                                    cubicTo(w * 0.25f, h * 0.65f, w * 0.55f, h * 0.45f, w, h * 0.28f)
-                                }
-                                drawPath(contour, color = Color(0xFF334155), style = Stroke(width = 2f))
+                            AndroidView(
+                                factory = { ctx ->
+                                    MapView(ctx).apply {
+                                        setTileSource(TileSourceFactory.MAPNIK)
+                                        setMultiTouchControls(true)
+                                        controller.setZoom(14.0)
 
-                                val routePath = Path().apply {
-                                    moveTo(w * 0.05f, h * 0.85f)
-                                    cubicTo(w * 0.28f, h * 0.78f, w * 0.45f, h * 0.52f, w * 0.62f, h * 0.44f)
-                                    cubicTo(w * 0.78f, h * 0.36f, w * 0.88f, h * 0.22f, w * 0.96f, h * 0.12f)
-                                }
-                                drawPath(
-                                    path = routePath,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(Color(0xFF38BDF8), Color(0xFF34D399), Color(0xFFFBBF24), Color(0xFFFB7185))
-                                    ),
-                                    style = Stroke(width = 9f, cap = StrokeCap.Round)
-                                )
-                                val progress = ((elapsedSec % 120) / 120f).coerceIn(0.08f, 0.94f)
-                                val markerX = w * progress
-                                val markerY = h * (0.85f - progress * 0.70f)
-                                drawCircle(Color(0xFF38BDF8).copy(alpha = 0.28f), radius = 20f, center = Offset(markerX, markerY))
-                                drawCircle(Color(0xFF0EA5E9), radius = 10f, center = Offset(markerX, markerY))
-                                drawCircle(Color.White, radius = 10f, center = Offset(markerX, markerY), style = Stroke(width = 3f))
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter).padding(8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    "📍 기준: 창원/마산 내서",
-                                    color = Color(0xFF7DD3FC), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0F172A).copy(alpha = 0.9f)).padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                                Text(
-                                    "⛰️ 경사도 ${String.format(Locale.US, "%.1f%%", gradePct)}",
-                                    color = Color(0xFFFDE68A), fontSize = 10.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0xFF0F172A).copy(alpha = 0.9f)).padding(horizontal = 8.dp, vertical = 3.dp)
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("출발", color = Color(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text("고성 9.4% 업힐 정상", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            }
+                                        val startPoint = GeoPoint(35.228, 128.508)
+                                        controller.setCenter(startPoint)
+
+                                        val marker = Marker(this).apply {
+                                            position = startPoint
+                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                            title = "현재 기준 위치"
+                                        }
+                                        overlays.add(marker)
+                                    }
+                                },
+                                update = { mapView ->
+                                    mapView.invalidate()
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
