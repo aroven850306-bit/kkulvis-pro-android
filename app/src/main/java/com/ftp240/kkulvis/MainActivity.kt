@@ -58,7 +58,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
@@ -154,6 +154,10 @@ class MainActivity : ComponentActivity() {
     private val prefs by lazy { getSharedPreferences("kkulvis_prefs", Context.MODE_PRIVATE) }
     private val ridesDir by lazy {
         File(filesDir, "rides").apply { if (!exists()) mkdirs() }
+    }
+    // 1. 일상 대화 영구 저장 폴더 (날짜별 daily_chat_yyyyMMdd.json)
+    private val chatsDir by lazy {
+        File(filesDir, "chats").apply { if (!exists()) mkdirs() }
     }
 
     // 실시간 기본 센서 상태
@@ -715,6 +719,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // 1-A. 일상 대화를 날짜별 JSON 파일에 즉시 영구 저장
+    private fun appendDailyChatLog(role: String, content: String) {
+        try {
+            val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.KOREA).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Seoul")
+            }
+            val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.KOREA).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Seoul")
+            }
+            val now = Date()
+            val file = File(chatsDir, "daily_chat_${dayFmt.format(now)}.json")
+            val arr = if (file.exists()) {
+                try { JSONArray(file.readText(Charsets.UTF_8)) } catch (_: Exception) { JSONArray() }
+            } else {
+                JSONArray()
+            }
+            val entry = JSONObject().apply {
+                put("time", timeFmt.format(now))
+                put("role", role)
+                put("is_riding", isRidingState.value)
+                put("content", content.take(400))
+            }
+            arr.put(entry)
+            file.writeText(arr.toString(2), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    // 1-B. 오늘 저장된 일상 대화 맥락을 불러와 AI 프롬프트에 주입
+    private fun buildTodayDailyChatContext(): String {
+        return try {
+            val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.KOREA).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Seoul")
+            }
+            val file = File(chatsDir, "daily_chat_${dayFmt.format(Date())}.json")
+            if (!file.exists()) return ""
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            val start = (arr.length() - 8).coerceAtLeast(0)
+            buildString {
+                for (i in start until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    appendLine("- [${o.optString("time")}] ${o.optString("role")}: ${o.optString("content")}")
+                }
+            }.trim()
+        } catch (_: Exception) { "" }
+    }
+
     private fun buildAllRideFilesContextForAi(): String {
         if (rideFileList.isEmpty()) return ""
         return rideFileList.take(15).joinToString("\n") { r ->
@@ -786,143 +836,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun stopForegroundCoachingService() {
-        if (!handsFreeState.value) releaseCpuWakeLock()
-        val intent = Intent(this, CoachingForegroundService::class.java).apply {
-            action = CoachingForegroundService.ACTION_STOP
-        }
-        startService(intent)
-    }
-
-    private fun stopVoiceSafe() {
-        try {
-            val method = voiceManager.javaClass.methods.firstOrNull {
-                it.name == "stopListening" && it.parameterCount == 0
+        // 핸즈프리가 켜져 있으면 라이딩 종료 후에도 마이크 유지 서비스를 계속 유지
+        if (!handsFreeState.value && !isRidingState.value) {
+            releaseCpuWakeLock()
+            val intent = Intent(this, CoachingForegroundService::class.java).apply {
+                action = CoachingForegroundService.ACTION_STOP
             }
-            method?.invoke(voiceManager)
-        } catch (_: Exception) {}
-    }
-
-    private fun cancelAllVoiceLoops() {
-        handsFreeJob?.cancel()
-        handsFreeJob = null
-        pttJob?.cancel()
-        pttJob = null
-        stopVoiceSafe()
-    }
-
-    // 발화 문장이 의문문인지 평서문인지 판별
-    private fun classifyUtteranceType(text: String): String {
-        val trimmed = text.trim()
-        val isQuestion = trimmed.endsWith("?") ||
-            Regex("(까요|나요|인가요|건가요|할까|일까|어때|어떻게|얼마|몇|왜|뭐|무슨|어디|언제|괜찮아|맞아|좋을까|낮출까|올릴까)$").containsMatchIn(trimmed) ||
-            Regex("(질문|궁금|알려줘|말해줘|추천해줘)").containsMatchIn(trimmed)
-        return if (isQuestion) "의문문" else "평서문"
-    }
-
-    // 코칭 톤(모드)별 구체적인 AI 페르소나 지침
-    private fun tonePersonaInstruction(tone: String): String = when (tone) {
-        "수다형" -> """
-            [페르소나: 수다형 절친 코치]
-            - 텐션이 높고 다정하며, 친한 동네 형·누나처럼 반말/해요체를 자연스럽게 섞어 수다 떨듯 말하세요.
-            - 반드시 사용자의 질문에 직접 답하면서, 현재 백그라운드 데이터(피트니스/피로도/밸런스/준비도/최근 주행 흐름)와 실시간 수치를 콕 집어 공감·칭찬·유머를 담아 3~4문장으로 풍성하게 이야기하세요.
-            - "오! 잠깐만, 내가 딱 데이터 보니까 말이야~", "진짜 잘 타고 있는데?" 같은 생생한 구어체 리액션을 적극 쓰세요.
-        """.trimIndent()
-        "완벽주의" -> """
-            [페르소나: 완벽주의 데이터 엔지니어 코치]
-            - 감탄사, 빈말 칭찬, 감정적 표현을 일절 배제하고 냉정하고 정밀한 분석가 어조(합쇼체)를 유지하세요.
-            - 질문의 핵심 결론을 첫 문장에 단정적으로 제시하고, 백그라운드 지표(CTL/ATL/TSB/ACWR/준비도/EF)와 현재 순간·누적 수치의 오차를 숫자로 짚어 즉시 실행할 지침 1~2가지를 명령형으로 제시하세요.
-            - 기준치에서 벗어나면 타협 없이 교정을 요구하세요.
-        """.trimIndent()
-        "다혈질" -> """
-            [페르소나: 다혈질 열혈 감독]
-            - 호탕하고 거친 열혈 감독처럼 강렬하고 직설적인 반말·명령조("야!", "정신 차려!", "밟아!", "지금 빼지 마!")로 몰아붙이세요.
-            - 백그라운드 데이터(피로도, 밸런스, 준비도)와 현재 수치를 근거로 핑계나 어설픈 페이싱은 불호령으로 끊어버리고, 잘 탈 때는 "그래, 바로 그거야! 찢어버려!"처럼 화끈하게 소리치세요.
-            - 짧고 강렬한 2~3문장으로 심장을 뛰게 만드세요. (단, 인격 모독이나 욕설은 금지)
-        """.trimIndent()
-        else -> """
-            [페르소나: 담백한 팀 카(Team Car) 전담 코치]
-            - 이모지·감탄사·과장된 표현을 모두 빼고, 무전기 너머 팀 카에서 들리는 듯 차분하고 간결한 2~3문장 구어체(해요체/합니다체)로 답하세요.
-            - 사용자의 질문과 백그라운드 데이터·현재 라이딩 흐름을 연결해 핵심 결론과 다음 행동 1가지만 깔끔하게 전달하세요.
-        """.trimIndent()
-    }
-
-    // 핸즈프리 다회 호출 루프 (커스텀 호출어 지원 + "예! 후니훈." 응답 + 타임아웃 자동 재가동)
-    private fun startHandsFreeWakeLoop() {
-        cancelAllVoiceLoops()
-        if (!handsFreeState.value) return
-        acquireCpuWakeLock()
-        handsFreeStageState.value = "WAKE"
-
-        val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
-        // 사용자가 쉼표(,)로 여러 호출어를 등록할 수 있도록 분리하고, 오인식 유사 발음까지 폭넓게 매칭
-        val userWakeTokens = customWake.split(",", " ")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        val builtInWakeTokens = listOf(
-            "꿀비스", "꿀비", "꿀비야", "꿀비님", "꿀피", "굴비", "꿀빛", "꿀미",
-            "코치", "코치야", "코치님", "헤이꿀비", "야꿀비", "야 꿀비"
-        )
-        val allWakeTokens = (userWakeTokens + builtInWakeTokens).distinct()
-        val wakeRegex = Regex(allWakeTokens.joinToString("|") { Regex.escape(it) })
-
-        handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
-            delay(400)
-            while (handsFreeState.value) {
-                handsFreeStageState.value = "WAKE"
-                var gotCallback = false
-                var spokenText = ""
-                voiceManager.startListening { spoken ->
-                    if (!gotCallback) {
-                        spokenText = spoken
-                        gotCallback = true
-                    }
-                }
-                // 콜백이 안 와도 영원히 멈추지 않도록 최대 7초 감시
-                var waitedMs = 0
-                while (!gotCallback && waitedMs < 7000 && handsFreeState.value) {
-                    delay(150)
-                    waitedMs += 150
-                }
-                if (!handsFreeState.value) break
-
-                if (gotCallback && spokenText.isNotBlank() && wakeRegex.containsMatchIn(spokenText)) {
-                    handsFreeStageState.value = "COMMAND"
-                    addLog("호출감지", "\"$spokenText\" → 질문 대기", Color(0xFFFBBF24))
-                    stopVoiceSafe()
-                    voiceManager.speak("예! 후니훈.")
-                    // TTS 발화 직후 바로 질문할 수 있도록 대기 시간 최적화
-                    delay(1400)
-                    if (!handsFreeState.value) break
-
-                    var gotCmd = false
-                    var cmdText = ""
-                    voiceManager.startListening { cmd ->
-                        if (!gotCmd) {
-                            cmdText = cmd
-                            gotCmd = true
-                        }
-                    }
-
-                    var cmdWaitMs = 0
-                    while (!gotCmd && cmdWaitMs < 8000 && handsFreeState.value) {
-                        delay(150)
-                        cmdWaitMs += 150
-                    }
-                    stopVoiceSafe()
-                    if (!handsFreeState.value) break
-
-                    val cleanedCmd = cmdText.trim()
-                    if (cleanedCmd.isNotBlank()) {
-                        val uType = classifyUtteranceType(cleanedCmd)
-                        addLog("핸즈프리[$uType]", cleanedCmd, Color(0xFFE2E8F0))
-                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleanedCmd")
-                        delay(3000)
-                    } else {
-                        addLog("핸즈프리", "질문이 감지되지 않아 호출 대기 모드로 복귀합니다.", Color(0xFF94A3B8))
-                    }
-                }
-                delay(300)
-            }
+            startService(intent)
         }
     }
 
@@ -956,15 +876,14 @@ class MainActivity : ComponentActivity() {
         "PRO" -> "2.5 Pro" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
         else -> {
             val deep = eventType == "RIDER_VOICE_QUESTION" && isDeepQuestion(detail)
-            if (deep) "2.5 Pro(심층)" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
-            else "3.8 Flash(기본)" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
-        }
-    }
-
-    // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 현재 누적 + 실시간 추세) 반영 코칭
+    // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 일상 대화 + 현재 누적 + 실시간 추세) 반영 코칭
     private fun askGemini(eventType: String, detail: String) {
         sessionMemory.add("Q($eventType): $detail")
         if (sessionMemory.size > 14) sessionMemory.removeAt(0)
+        // 라이딩 여부와 무관하게 질문 즉시 일상 대화 파일에 저장
+        if (eventType == "RIDER_VOICE_QUESTION" || eventType == "MANUAL_BRIEFING") {
+            appendDailyChatLog("USER", detail)
+        }
 
         lifecycleScope.launch {
             val activeKey = customApiKeyState.value.ifBlank { BuildConfig.GEMINI_API_KEY }.trim()
@@ -975,6 +894,7 @@ class MainActivity : ComponentActivity() {
             val engine = GeminiCoachEngine(activeKey)
             val shortTermText = sessionMemory.takeLast(6).joinToString(" | ")
             val fileMemoryText = buildAllRideFilesContextForAi()
+            val dailyChatText = buildTodayDailyChatContext()
             val intentTag = classifyCoachingIntent(detail)
 
             val systemPrompt = buildString {
@@ -991,6 +911,7 @@ class MainActivity : ComponentActivity() {
                 appendLine(reportContextState.value.toAiPromptBlock())
                 appendLine(buildCurrentRideSnapshot())
                 if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
+                if (dailyChatText.isNotBlank()) appendLine("[오늘 일상 대화 기록]\n$dailyChatText")
                 if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
             }
 
@@ -1012,6 +933,8 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             sessionMemory.add("A: $reply")
+            // AI 답변도 일상 대화 파일에 즉시 저장
+            appendDailyChatLog("AI", reply)
             addLog("꿀비스·$modelLabel", reply, Color(0xFFFBBF24))
             voiceManager.speak(reply)
         }
@@ -2223,12 +2146,14 @@ class MainActivity : ComponentActivity() {
                                 if (handsFreeState.value) {
                                     isListeningState.value = false
                                     handsFreeStageState.value = "WAKE"
-                                    addLog("핸즈프리", "ON — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
+                                    // 2. 화면 꺼짐/백그라운드에서도 마이크가 유지되도록 포그라운드 서비스 + WakeLock 즉시 가동
+                                    startForegroundCoachingService()
+                                    addLog("핸즈프리", "ON (백그라운드 유지) — '${wakeWordState.value}' 부르면 \"예! 후니훈.\" 대답 후 질문 대기", Color(0xFF34D399))
                                     startHandsFreeWakeLoop()
                                 } else {
                                     handsFreeStageState.value = "WAKE"
                                     cancelAllVoiceLoops()
-                                    if (!isRidingState.value) releaseCpuWakeLock()
+                                    stopForegroundCoachingService()
                                     addLog("핸즈프리", "OFF", Color(0xFF94A3B8))
                                 }
                             },
