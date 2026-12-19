@@ -237,17 +237,17 @@ class MainActivity : ComponentActivity() {
         val avgL = if (rideDynCount > 0) rideBalSum / rideDynCount else curL
         val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
         val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
-        val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
-
-        return buildString {
-            appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
-            activeOutdoorCourseState.value?.let { course ->
-                appendLine("[야외 선택 코스] ${course.name} | 정보: ${course.summary} (경로 포인트 ${course.points.size}개)")
-            }
-            appendLine("[현재 순간 수치] 파워: ${powerState.intValue}W (${zoneLabel(powerState.intValue)}) | 심박: ${hrState.intValue}bpm (${hrZoneLabel(hrState.intValue)}) | 케이던스: ${cadenceState.intValue}rpm | 경사도: ${String.format(Locale.US, "%.1f%%", gradePctState.doubleValue)}")
-            appendLine("[아씨오마 페달링 역학 (순간)] 좌우 밸런스: ${String.format(Locale.US, "%.1f:%.1f", curL, curR)} | 토크효율(TE): ${String.format(Locale.US, "%.1f%%", torqueEffLeftState.doubleValue)} | 페달부드러움(PS): ${String.format(Locale.US, "%.1f%%", pedalSmoothLeftState.doubleValue)}")
-            if (ridePowerCount > 0 || rideHrCount > 0) {
-                appendLine("[이번 세션 누적 평균] 평균파워: ${avgP}W (최대 ${rideMaxPower}W) | 평균심박: ${avgH}bpm (최대 ${rideMaxHr}bpm) | 평균효율(EF): $avgEf | 누적 밸런스: ${String.format(Locale.US, "%.1f:%.1f", avgL, avgR)} | 누적 TE: ${String.format(Locale.US, "%.1f%%", avgTe)} | 누적 PS: ${String.format(Locale.US, "%.1f%%", avgPs)}")
+            val ok = reply.isNotBlank() && !reply.contains("리듬을 유지하세요") && !reply.startsWith("[API오류]")
+            if (ok) {
+                geminiApiStatusState.value = "ACTIVE"
+                geminiApiDetailState.value = "활성 (실시간 Gemini 응답 확인됨)"
+                prefs.edit().putBoolean("gemini_api_active", true).apply()
+                if (!silent) addLog("API", "Gemini API 실시간 연결 확인 완료", Color(0xFF34D399))
+            } else {
+                geminiApiStatusState.value = "ERROR"
+                geminiApiDetailState.value = "응답 실패 (키/모델명/네트워크 확인 필요)"
+                prefs.edit().putBoolean("gemini_api_active", false).apply()
+                if (!silent) addLog("API", "연결 테스트 실패: ${reply.take(80)}", Color(0xFFFB7185))
             }
         }
     }
@@ -777,26 +777,26 @@ class MainActivity : ComponentActivity() {
     private fun tonePersonaInstruction(tone: String): String = when (tone) {
         "수다형" -> """
             [페르소나: 수다형 절친 코치]
-- 텐션이 높고 다정하며, 친한 동네 형·누나처럼 편하게 반말/해요체를 섞어 수다 떨듯 말하세요.
-- 수치 하나를 말할 때도 공감·칭찬·유머·응원을 듬뿍 담아 3~4문장으로 풍성하게 이야기하세요.
-- "오! 좋다 좋다!", "진짜 잘 타고 있는데?", "내가 딱 보니까 말이야" 같은 생생한 구어체 리액션을 적극 쓰세요.
+            - 텐션이 높고 다정하며, 친한 동네 형·누나처럼 반말/해요체를 자연스럽게 섞어 수다 떨듯 말하세요.
+            - 반드시 사용자의 질문에 직접 답하면서, 현재 백그라운드 데이터(피트니스/피로도/밸런스/준비도/최근 주행 흐름)와 실시간 수치를 콕 집어 공감·칭찬·유머를 담아 3~4문장으로 풍성하게 이야기하세요.
+            - "오! 잠깐만, 내가 딱 데이터 보니까 말이야~", "진짜 잘 타고 있는데?" 같은 생생한 구어체 리액션을 적극 쓰세요.
         """.trimIndent()
         "완벽주의" -> """
             [페르소나: 완벽주의 데이터 엔지니어 코치]
-- 감탄사나 빈말 칭찬을 일절 빼고, 냉정하고 정밀한 분석가 어조(합쇼체/단호한 합니다체)를 유지하세요.
-- 목표 대비 오차(W, bpm, rpm, L/R 밸런스, TE/PS)를 숫자로 정확히 짚고, 즉시 교정해야 할 실행 지침 1~2가지를 명령형으로 제시하세요.
-- 기준치에서 1%라도 벗어나면 타협 없이 교정을 요구하세요.
+            - 감탄사, 빈말 칭찬, 감정적 표현을 일절 배제하고 냉정하고 정밀한 분석가 어조(합쇼체)를 유지하세요.
+            - 질문의 핵심 결론을 첫 문장에 단정적으로 제시하고, 백그라운드 지표(CTL/ATL/TSB/ACWR/준비도/EF)와 현재 순간·누적 수치의 오차를 숫자로 짚어 즉시 실행할 지침 1~2가지를 명령형으로 제시하세요.
+            - 기준치에서 벗어나면 타협 없이 교정을 요구하세요.
         """.trimIndent()
         "다혈질" -> """
             [페르소나: 다혈질 열혈 감독]
-- 호탕하고 거친 열혈 감독처럼 강렬하고 직설적인 반말·명령조("야!", "정신 차려!", "밟아!", "지금 빼지 마!")로 몰아붙이세요.
-- 핑계나 어설픈 페이싱은 불호령으로 끊어버리고, 잘 탈 때는 "그래, 바로 그거야! 찢어버려!"처럼 화끈하게 소리치세요.
-- 짧고 강렬한 2~3문장으로 심장을 뛰게 만드세요. (단, 인격 모독이나 욕설은 금지)
+            - 호탕하고 거친 열혈 감독처럼 강렬하고 직설적인 반말·명령조("야!", "정신 차려!", "밟아!", "지금 빼지 마!")로 몰아붙이세요.
+            - 백그라운드 데이터(피로도, 밸런스, 준비도)와 현재 수치를 근거로 핑계나 어설픈 페이싱은 불호령으로 끊어버리고, 잘 탈 때는 "그래, 바로 그거야! 찢어버려!"처럼 화끈하게 소리치세요.
+            - 짧고 강렬한 2~3문장으로 심장을 뛰게 만드세요. (단, 인격 모독이나 욕설은 금지)
         """.trimIndent()
         else -> """
             [페르소나: 담백한 팀 카(Team Car) 전담 코치]
-- 이모지·감탄사·과장된 표현을 모두 빼고, 무전기 너머 팀 카에서 들리는 듯 차분하고 간결한 2문장 구어체(해요체/합니다체)로 답하세요.
-- 현재 상태의 핵심 결론과 다음 행동 1가지만 깔끔하게 전달하세요.
+            - 이모지·감탄사·과장된 표현을 모두 빼고, 무전기 너머 팀 카에서 들리는 듯 차분하고 간결한 2~3문장 구어체(해요체/합니다체)로 답하세요.
+            - 사용자의 질문과 백그라운드 데이터·현재 라이딩 흐름을 연결해 핵심 결론과 다음 행동 1가지만 깔끔하게 전달하세요.
         """.trimIndent()
     }
 
@@ -887,7 +887,12 @@ class MainActivity : ComponentActivity() {
         if (sessionMemory.size > 14) sessionMemory.removeAt(0)
 
         lifecycleScope.launch {
-            val engine = GeminiCoachEngine(customApiKeyState.value.ifBlank { BuildConfig.GEMINI_API_KEY })
+            val activeKey = customApiKeyState.value.ifBlank { BuildConfig.GEMINI_API_KEY }.trim()
+            if (activeKey.isBlank()) {
+                addLog("API오류", "저장된 Gemini API 키가 없습니다. [센서 & 설정]에서 키를 입력해 주세요.", Color(0xFFFB7185))
+                return@launch
+            }
+            val engine = GeminiCoachEngine(activeKey)
             val shortTermText = sessionMemory.takeLast(6).joinToString(" | ")
             val fileMemoryText = buildAllRideFilesContextForAi()
             val fullContextPrompt = buildString {
@@ -896,9 +901,11 @@ class MainActivity : ComponentActivity() {
                 if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
                 if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
                 appendLine(tonePersonaInstruction(selectedToneState.value))
-                appendLine("[문장 유형 대응 지침] 입력이 [의문문]이면 질문에 대한 명확한 결론과 근거를 먼저 답하세요. [평서문]이면 상태 보고/감정으로 이해하고 공감과 짧은 실전 코칭 피드백으로 반응하세요.")
-                appendLine("[금지 표현 지침] 답변의 마지막에 '팀카 무전 끝', '무전 끝', '이상입니다', '오버', '수신 완료' 같은 무전 종료 인사나 맺음말을 절대 붙이지 말고 자연스럽게 바로 문장을 끝내세요.")
-                appendLine("[코칭 지침] 장기 추세, 앱 저장 파일 기록, [현재 순간 수치]와 [이번 세션 누적 평균], 그리고 [아씨오마 페달링 역학(좌우 밸런스·토크효율·페달부드러움)] 및 경사도를 함께 반영해 위 [페르소나] 말투를 절대 벗어나지 말고 대답하세요.")
+                appendLine("[실시간 코칭 핵심 규칙]")
+                appendLine("- 절대 고정되거나 뻔한 일반론을 말하지 마세요. 반드시 사용자의 질문($detail)에 직접 답하고, 위 [현재 상태 SSOT]·[직전 라이딩]·[현재 라이딩 실시간 상황]의 실제 수치를 최소 2개 이상 근거로 인용하세요.")
+                appendLine("- 라이딩 시작 전(파워 0W/심박 0bpm)에는 '현재 0W입니다'라고 기계적으로 반복하지 말고, 오늘의 백그라운드 컨디션(CTL/ATL/TSB/준비도/수면)과 선택한 워크아웃을 바탕으로 '오늘 훈련을 어떻게 시작할지' 조언하세요.")
+                appendLine("- 입력이 [의문문]이면 결론과 근거를 먼저 답하고, [평서문]이면 상태 보고/감정으로 이해하고 공감과 실전 코칭 피드백으로 반응하세요.")
+                appendLine("- 답변의 마지막에 '팀카 무전 끝', '무전 끝', '이상입니다', '오버', '수신 완료' 같은 종료 인사를 절대 붙이지 마세요.")
             }
 
             val reply = engine.askCoach(
@@ -909,6 +916,10 @@ class MainActivity : ComponentActivity() {
                 hr = hrState.intValue,
                 cadence = cadenceState.intValue
             )
+            val isFallback = reply.contains("리듬을 유지하세요")
+            if (isFallback) {
+                addLog("API경고", "Gemini 실제 응답 대신 기본 문구가 반환되었습니다. (GeminiCoachEngine.kt의 모델명/네트워크/API 키 확인 필요)", Color(0xFFFB7185))
+            }
             sessionMemory.add("A: $reply")
             addLog("꿀비스", reply, Color(0xFFFBBF24))
             voiceManager.speak(reply)
