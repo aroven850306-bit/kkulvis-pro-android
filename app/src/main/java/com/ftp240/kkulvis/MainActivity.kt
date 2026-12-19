@@ -1073,6 +1073,57 @@ class MainActivity : ComponentActivity() {
         )
     )
 
+    private fun buildWorkouts(): List<WorkoutPlan> = listOf(
+        WorkoutPlan(
+            id = "free_ride",
+            name = "자유 주행 (실내/스마트로라)",
+            isFreeRide = true,
+            steps = emptyList()
+        ),
+        WorkoutPlan(
+            id = "z4_threshold_3x12",
+            name = "진성 Z4 역치 3×12분 (70분 · FTP 197W 기준)",
+            isFreeRide = false,
+            steps = listOf(
+                WorkoutStep("점진 워밍업", 720, 115, 88),
+                WorkoutStep("Z4 역치 1세트", 720, 195, 90),
+                WorkoutStep("회복 1", 240, 105, 85),
+                WorkoutStep("Z4 역치 2세트", 720, 197, 90),
+                WorkoutStep("회복 2", 240, 105, 85),
+                WorkoutStep("Z4 역치 3세트", 720, 200, 90),
+                WorkoutStep("쿨다운", 840, 100, 84)
+            )
+        ),
+        WorkoutPlan(
+            id = "vo2max_4x3",
+            name = "VO₂max 4×3분 + 15초 오픈 3회 (61분)",
+            isFreeRide = false,
+            steps = listOf(
+                WorkoutStep("점진 워밍업", 720, 115, 88),
+                WorkoutStep("VO₂max 1세트", 180, 222, 95),
+                WorkoutStep("회복 1", 180, 105, 84),
+                WorkoutStep("VO₂max 2세트", 180, 222, 95),
+                WorkoutStep("회복 2", 180, 105, 84),
+                WorkoutStep("VO₂max 3세트", 180, 224, 95),
+                WorkoutStep("회복 3", 180, 105, 84),
+                WorkoutStep("VO₂max 4세트", 180, 226, 95),
+                WorkoutStep("회복 4", 300, 105, 84),
+                WorkoutStep("15초 가속 오픈 ×3", 180, 245, 105),
+                WorkoutStep("쿨다운", 1020, 100, 84)
+            )
+        ),
+        WorkoutPlan(
+            id = "z1_z2_recovery_45",
+            name = "Z1~Z2 능동 회복 순환 (45분)",
+            isFreeRide = false,
+            steps = listOf(
+                WorkoutStep("워밍업", 300, 100, 85),
+                WorkoutStep("Z1~Z2 회복 순환", 2100, 112, 88),
+                WorkoutStep("쿨다운", 300, 95, 82)
+            )
+        )
+    )
+
     @Composable
     fun KkulvisNativeApp() {
         val reportWorkout by syncedReportWorkoutState
