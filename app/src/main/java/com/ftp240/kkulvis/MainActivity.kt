@@ -303,6 +303,85 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // URI에서 실제 표시 파일명을 안전하게 추출하는 헬퍼 함수
+    private fun getFileNameFromUri(uri: Uri): String {
+        var name: String? = null
+        if (uri.scheme == "content") {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIndex >= 0 && cursor.moveToFirst()) {
+                    name = cursor.getString(nameIndex)
+                }
+            }
+        }
+        return name ?: uri.lastPathSegment?.substringAfterLast('/') ?: "imported_file"
+    }
+
+    // 휴대폰 저장소에서 선택한 .gpx 파일을 파싱하여 야외 코스로 로드
+    private fun loadGpxFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val fileName = getFileNameFromUri(uri)
+            val parsedCourse = withContext(Dispatchers.IO) {
+                try {
+                    val points = mutableListOf<GeoPoint>()
+                    var courseName: String? = null
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val parser = Xml.newPullParser()
+                        parser.setInput(input, "UTF-8")
+                        var eventType = parser.eventType
+                        var inNameTag = false
+                        while (eventType != XmlPullParser.END_DOCUMENT) {
+                            when (eventType) {
+                                XmlPullParser.START_TAG -> {
+                                    when (parser.name.lowercase(Locale.US)) {
+                                        "name" -> inNameTag = true
+                                        "trkpt", "rtept" -> {
+                                            val lat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
+                                            val lon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
+                                            if (lat != null && lon != null) {
+                                                points.add(GeoPoint(lat, lon))
+                                            }
+                                        }
+                                    }
+                                }
+                                XmlPullParser.TEXT -> {
+                                    if (inNameTag && courseName == null) {
+                                        val txt = parser.text?.trim()
+                                        if (!txt.isNullOrBlank()) courseName = txt
+                                    }
+                                }
+                                XmlPullParser.END_TAG -> {
+                                    if (parser.name.equals("name", ignoreCase = true)) inNameTag = false
+                                }
+                            }
+                            eventType = parser.next()
+                        }
+                    }
+                    if (points.isEmpty()) return@withContext null
+                    OutdoorCourse(
+                        id = "gpx_${System.currentTimeMillis()}",
+                        name = "📂 ${courseName ?: fileName.removeSuffix(".gpx")}",
+                        summary = "GPX 로드 완료 · 포인트 ${points.size}개",
+                        points = points
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            if (parsedCourse != null) {
+                activeOutdoorCourseState.value = parsedCourse
+                osmdroidMapViewRef?.let { mv ->
+                    mv.controller.animateTo(parsedCourse.points.first())
+                    mv.controller.setZoom(13.5)
+                }
+                addLog("GPX", "코스 로드 완료: ${parsedCourse.name} (${parsedCourse.points.size}개 좌표)", Color(0xFF34D399))
+            } else {
+                addLog("GPX", ".gpx 파일을 읽지 못했습니다. 유효한 GPX 파일인지 확인하세요.", Color(0xFFFB7185))
+            }
+        }
+    }
+
     // 휴대폰 저장소에서 .zwo 워크아웃 파일 직접 선택 및 파싱 런처
     private val zwoPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
