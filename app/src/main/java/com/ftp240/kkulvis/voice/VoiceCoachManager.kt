@@ -20,6 +20,9 @@ class VoiceCoachManager(private val context: Context) {
     private var scoStartedByUs = false
     private var previousAudioMode = AudioManager.MODE_NORMAL
 
+    // 설정에 저장된 호출어 목록 (MainActivity에서 갱신). 비슷한 발음은 WakeWordMatcher가 자동 인식
+    var wakeWords: List<String> = listOf("꿀비스")
+
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -81,7 +84,7 @@ class VoiceCoachManager(private val context: Context) {
         }
     }
 
-    fun startListening(onResult: (String) -> Unit) {
+    fun startListening(emitOnWake: Boolean = true, onResult: (String) -> Unit) {
         stopListening()
         enableBluetoothMicIfAvailable()
 
@@ -115,10 +118,9 @@ class VoiceCoachManager(private val context: Context) {
                         ?.trim()
                         .orEmpty()
                     if (partial.isBlank()) return
-                    val compact = partial.replace(" ", "")
-                    // 호출어 계열이 부분 인식에서 잡히면 즉시 콜백을 넘겨 체감 반응 속도 향상
-                    val wakeHints = listOf("꿀비스", "꿀비", "을비스", "굴비스", "쿨비스", "비스", "코치야", "자비스")
-                    if (wakeHints.any { compact.contains(it, ignoreCase = true) }) {
+                    // 호출어 대기 중일 때만: 호출어(또는 비슷한 발음)가 부분 인식에서 잡히면 즉시 콜백
+                    // 질문을 듣는 중(emitOnWake=false)에는 문장이 끝날 때까지 기다림
+                    if (emitOnWake && WakeWordMatcher.find(partial, wakeWords) != null) {
                         emitOnce(partial)
                     }
                 }
