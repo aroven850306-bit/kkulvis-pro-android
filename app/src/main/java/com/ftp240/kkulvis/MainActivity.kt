@@ -1004,23 +1004,37 @@ class MainActivity : ComponentActivity() {
                                 stepRegex.findAll(body).forEach { sm ->
                                     val sObj = sm.value
                                     val type = sm.groupValues[1]
-                                    val label = Regex("""(?:label|name)\s*:\s*['"]([^'"]+)['"]""").find(sObj)?.groupValues?.get(1) ?: type
-                                    val dur = Regex("""durationSec\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val label = Regex("""(?:label|name)\s*:\s*['"]([^'"]+)['"]""").find(sObj)?.groupValues?.get(1) ?: when {
+                                        type.equals("Warmup", true) -> "웜업"
+                                        type.equals("Cooldown", true) -> "쿨다운"
+                                        type.equals("IntervalsT", true) -> "인터벌"
+                                        else -> "본 구간"
+                                    }
+                                    val dur = Regex("""(?:durationSec|dur)\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val wDirect = Regex("""\bw\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val pLow = Regex("""pLow\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val pHigh = Regex("""pHigh\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
                                     val pwrPct = Regex("""power\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
+
+                                    val onDur = Regex("""(?:onDuration|onDur)\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val offDur = Regex("""(?:offDuration|offDur)\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val onWDirect = Regex("""onW\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
+                                    val offWDirect = Regex("""offW\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
                                     val onPwrPct = Regex("""onPower\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
                                     val offPwrPct = Regex("""offPower\s*:\s*([0-9.]+)""").find(sObj)?.groupValues?.get(1)?.toDoubleOrNull()
-                                    val onDur = Regex("""onDuration\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
-                                    val offDur = Regex("""offDuration\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull()
                                     val repeat = Regex("""repeat\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-                                    val cad = Regex("""cadence\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 88
+                                    val cad = Regex("""(?:cadence|cad|onCad)\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 88
+                                    val offCad = Regex("""offCad\s*:\s*([0-9]+)""").find(sObj)?.groupValues?.get(1)?.toIntOrNull() ?: 85
 
                                     if (type.equals("IntervalsT", ignoreCase = true) && onDur != null && offDur != null) {
+                                        val targetOnW = onWDirect ?: ((onPwrPct ?: 1.0) * 197.0).toInt()
+                                        val targetOffW = offWDirect ?: ((offPwrPct ?: 0.55) * 197.0).toInt()
                                         for (r in 1..repeat) {
-                                            steps.add(WorkoutStep("$label 온 ($r/$repeat)", onDur, ((onPwrPct ?: 1.0) * 197.0).toInt(), cad))
-                                            steps.add(WorkoutStep("$label 회복 ($r/$repeat)", offDur, ((offPwrPct ?: 0.55) * 197.0).toInt(), 85))
+                                            steps.add(WorkoutStep("$label 온 ($r/$repeat)", onDur, targetOnW, cad))
+                                            steps.add(WorkoutStep("$label 회복 ($r/$repeat)", offDur, targetOffW, offCad))
                                         }
                                     } else if (dur != null && dur > 0) {
-                                        val w = ((pwrPct ?: 0.65) * 197.0).toInt()
+                                        val w = wDirect ?: if (pLow != null && pHigh != null) (pLow + pHigh) / 2 else ((pwrPct ?: 0.65) * 197.0).toInt()
                                         steps.add(WorkoutStep(label, dur, w, cad))
                                     }
                                 }
@@ -1217,51 +1231,9 @@ class MainActivity : ComponentActivity() {
     private fun buildWorkouts(): List<WorkoutPlan> = listOf(
         WorkoutPlan(
             id = "free_ride",
-            name = "자유 주행 (실내/스마트로라)",
+            name = "실내 프리라이딩 (자유 주행)",
             isFreeRide = true,
             steps = emptyList()
-        ),
-        WorkoutPlan(
-            id = "z4_threshold_3x12",
-            name = "진성 Z4 역치 3×12분 (70분 · FTP 197W 기준)",
-            isFreeRide = false,
-            steps = listOf(
-                WorkoutStep("점진 워밍업", 720, 115, 88),
-                WorkoutStep("Z4 역치 1세트", 720, 195, 90),
-                WorkoutStep("회복 1", 240, 105, 85),
-                WorkoutStep("Z4 역치 2세트", 720, 197, 90),
-                WorkoutStep("회복 2", 240, 105, 85),
-                WorkoutStep("Z4 역치 3세트", 720, 200, 90),
-                WorkoutStep("쿨다운", 840, 100, 84)
-            )
-        ),
-        WorkoutPlan(
-            id = "vo2max_4x3",
-            name = "VO₂max 4×3분 + 15초 오픈 3회 (61분)",
-            isFreeRide = false,
-            steps = listOf(
-                WorkoutStep("점진 워밍업", 720, 115, 88),
-                WorkoutStep("VO₂max 1세트", 180, 222, 95),
-                WorkoutStep("회복 1", 180, 105, 84),
-                WorkoutStep("VO₂max 2세트", 180, 222, 95),
-                WorkoutStep("회복 2", 180, 105, 84),
-                WorkoutStep("VO₂max 3세트", 180, 224, 95),
-                WorkoutStep("회복 3", 180, 105, 84),
-                WorkoutStep("VO₂max 4세트", 180, 226, 95),
-                WorkoutStep("회복 4", 300, 105, 84),
-                WorkoutStep("15초 가속 오픈 ×3", 180, 245, 105),
-                WorkoutStep("쿨다운", 1020, 100, 84)
-            )
-        ),
-        WorkoutPlan(
-            id = "z1_z2_recovery_45",
-            name = "Z1~Z2 능동 회복 순환 (45분)",
-            isFreeRide = false,
-            steps = listOf(
-                WorkoutStep("워밍업", 300, 100, 85),
-                WorkoutStep("Z1~Z2 회복 순환", 2100, 112, 88),
-                WorkoutStep("쿨다운", 300, 95, 82)
-            )
         )
     )
 
@@ -1643,7 +1615,7 @@ class MainActivity : ComponentActivity() {
                                     .background(Color(0xFF070B14))
                                     .border(1.dp, Color(0xFF334155), RoundedCornerShape(6.dp))
                             ) {
-                                // 동기화된 보고서 주간 일정 ([오늘 KST], [월]~[일])
+                                // 동기화된 보고서 주간 일정 ([오늘 KST], [월]~[일]) — 1·2번 스크린샷과 동일한 한 줄 UI
                                 if (syncedScheduleItems.isNotEmpty()) {
                                     syncedScheduleItems.forEach { item ->
                                         val labelText = if (item.isToday) {
@@ -1652,37 +1624,16 @@ class MainActivity : ComponentActivity() {
                                             "[${item.dayHeader.take(1)}] ${item.title}"
                                         }
                                         val isCurrent = activeWorkout.name.contains(item.title.take(10))
-                                        val summaryText = if (item.workoutPlan != null) {
-                                            val totalMin = item.workoutPlan.steps.sumOf { it.durationSec } / 60
-                                            val stepCount = item.workoutPlan.steps.size
-                                            val tssPart = item.tssText.ifBlank { "" }
-                                            listOfNotNull(
-                                                "${totalMin}분",
-                                                tssPart.takeIf { it.isNotBlank() },
-                                                "${stepCount}단계"
-                                            ).joinToString(" · ")
-                                        } else {
-                                            item.tssText.ifBlank { "휴식 / 연결된 블록 없음" }
-                                        }
                                         DropdownMenuItem(
                                             text = {
-                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Text(
-                                                        labelText,
-                                                        color = if (item.isToday) Color(0xFFFDE047) else Color(0xFFE2E8F0),
-                                                        fontSize = 12.sp,
-                                                        fontWeight = if (item.isToday || isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        summaryText,
-                                                        color = if (item.workoutPlan != null) Color(0xFF38BDF8) else Color(0xFF94A3B8),
-                                                        fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
+                                                Text(
+                                                    labelText,
+                                                    color = if (item.isToday) Color(0xFFFDE047) else Color(0xFFE2E8F0),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (item.isToday || isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             },
                                             modifier = if (isCurrent) Modifier.background(Color(0xFF334155).copy(alpha = 0.65f)) else Modifier,
                                             onClick = {
@@ -1703,43 +1654,29 @@ class MainActivity : ComponentActivity() {
                                     HorizontalDivider(color = Color(0xFF1E293B))
                                 }
 
-                                // 프리셋 및 실내 프리라이딩 (자유 주행)
-                                workouts.forEachIndexed { idx, plan ->
-                                    val isCurrent = idx == selectedWorkoutIdx
-                                    val menuLabel = if (plan.isFreeRide) "실내 프리라이딩 (자유 주행)" else plan.name
-                                    val subLabel = if (plan.isFreeRide) {
-                                        "목표 파워/시간 없음 · 자유 주행 모드"
-                                    } else {
-                                        val totalMin = plan.steps.sumOf { it.durationSec } / 60
-                                        "${totalMin}분 · ${plan.steps.size}단계 구성"
-                                    }
+                                // 실내 프리라이딩 (자유 주행)만 하단에 표시
+                                val freeRidePlan = workouts.firstOrNull { it.isFreeRide }
+                                if (freeRidePlan != null) {
+                                    val freeIdx = workouts.indexOf(freeRidePlan)
+                                    val isCurrent = freeIdx == selectedWorkoutIdx
                                     DropdownMenuItem(
                                         text = {
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    menuLabel,
-                                                    color = if (isCurrent) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    subLabel,
-                                                    color = Color(0xFF94A3B8),
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
+                                            Text(
+                                                "실내 프리라이딩 (자유 주행)",
+                                                color = if (isCurrent) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         },
                                         modifier = if (isCurrent) Modifier.background(Color(0xFF334155).copy(alpha = 0.65f)) else Modifier,
                                         onClick = {
-                                            selectedWorkoutIdx = idx
+                                            selectedWorkoutIdx = freeIdx
                                             currentStepIdx = 0
                                             effectiveStepSec = 0
                                             showWorkoutMenu = false
-                                            addLog("워크아웃", "선택: $menuLabel", Color(0xFF38BDF8))
+                                            addLog("워크아웃", "선택: 실내 프리라이딩 (자유 주행)", Color(0xFF38BDF8))
                                         }
                                     )
                                 }
