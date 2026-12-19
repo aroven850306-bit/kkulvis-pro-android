@@ -2176,6 +2176,57 @@ class MainActivity : ComponentActivity() {
                                     .padding(14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
+                                Text(
+                                    "검색된 BLE 센서가 없습니다.\n센서를 켜고 '다시 스캔'을 눌러주세요.",
+                                    color = Color(0xFF94A3B8),
+                                    fontSize = 11.sp
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 220.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(filteredDevices, key = { it.address }) { dev ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF1E293B))
+                                            .clickable {
+                                                bleManager.connectToDevice(dev.device)
+                                                bleManager.stopScan()
+                                                activeSensorSearchType = null
+                                                addLog("BLE", "${dev.name} 연결 시도 중...", Color(0xFF34D399))
+                                            }
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(dev.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text(dev.address, color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                        }
+                                        Text("${dev.rssi} dBm", color = Color(0xFF7DD3FC), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        bleManager.stopScan()
+                        activeSensorSearchType = null
+                    }) {
+                        Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
         // 개별 라이딩 파일 목록 열람/삭제 팝업 (복구)
         if (showRideFilesDialog) {
             AlertDialog(
