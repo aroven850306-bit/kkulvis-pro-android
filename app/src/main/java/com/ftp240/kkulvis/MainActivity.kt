@@ -3,9 +3,12 @@ package com.ftp240.kkulvis
 import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.OpenableColumns
+import android.util.Xml
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -43,6 +46,9 @@ import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
+import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
+import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 import com.ftp240.kkulvis.ai.GeminiCoachEngine
 import com.ftp240.kkulvis.ble.BleSensorManager
 import com.ftp240.kkulvis.ble.ScannedBleDevice
@@ -54,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -62,6 +69,12 @@ import java.util.*
 // 워크아웃 & 코칭 데이터 모델
 data class WorkoutStep(val name: String, val durationSec: Int, val targetWatts: Int, val targetCadence: Int)
 data class WorkoutPlan(val id: String, val name: String, val isFreeRide: Boolean, val steps: List<WorkoutStep>)
+data class OutdoorCourse(
+    val id: String,
+    val name: String,
+    val summary: String,
+    val points: List<GeoPoint>
+)
 data class CoachLogItem(val minute: Int, val tag: String, val message: String, val tagColor: Color)
 
 // 개별 라이딩 파일 메타데이터 (filesDir/rides/*.json)
@@ -166,9 +179,9 @@ class MainActivity : ComponentActivity() {
     private var rideDynCount = 0
     private var activeWorkoutNameForAi = "자유 주행"
     private var activeStepNameForAi = "대기 중"
-
-    private fun resetCurrentRideStats() {
-        ridePowerSum = 0L
+    private var activeOutdoorCourseState = mutableStateOf<OutdoorCourse?>(null)
+    private var osmdroidMapViewRef: MapView? = null
+    private var myLocationOverlayRef: MyLocationNewOverlay? = null
         ridePowerCount = 0
         rideHrSum = 0L
         rideHrCount = 0
@@ -217,6 +230,9 @@ class MainActivity : ComponentActivity() {
 
         return buildString {
             appendLine("[현재 라이딩 실시간 상황] 상태: $status | 워크아웃: $activeWorkoutNameForAi | 현재 단계: $activeStepNameForAi")
+            activeOutdoorCourseState.value?.let { course ->
+                appendLine("[야외 선택 코스] ${course.name} | 정보: ${course.summary} (경로 포인트 ${course.points.size}개)")
+            }
             appendLine("[현재 순간 수치] 파워: ${powerState.intValue}W (${zoneLabel(powerState.intValue)}) | 심박: ${hrState.intValue}bpm (${hrZoneLabel(hrState.intValue)}) | 케이던스: ${cadenceState.intValue}rpm | 경사도: ${String.format(Locale.US, "%.1f%%", gradePctState.doubleValue)}")
             appendLine("[아씨오마 페달링 역학 (순간)] 좌우 밸런스: ${String.format(Locale.US, "%.1f:%.1f", curL, curR)} | 토크효율(TE): ${String.format(Locale.US, "%.1f%%", torqueEffLeftState.doubleValue)} | 페달부드러움(PS): ${String.format(Locale.US, "%.1f%%", pedalSmoothLeftState.doubleValue)}")
             if (ridePowerCount > 0 || rideHrCount > 0) {
@@ -265,6 +281,102 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
+
+    // 휴대폰 저장소에서 .gpx 파일 직접 선택 및 파싱 런처
+    private val gpxPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            loadGpxFromUri(uri)
+        }
+    }
+
+    private fun getFileNameFromUri(uri: Uri): String {
+        var name = "불러온_코스.gpx"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx) ?: name
+                }
+            }
+        } catch (_: Exception) {}
+        return name
+    }
+
+    private fun loadGpxFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val fileName = getFileNameFromUri(uri)
+            val parsedCourse = withContext(Dispatchers.IO) {
+                try {
+                    val pts = mutableListOf<GeoPoint>()
+                    var trackName: String? = null
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val parser = Xml.newPullParser()
+                        parser.setInput(input, "UTF-8")
+                        var eventType = parser.eventType
+                        var inNameTag = false
+                        while (eventType != XmlPullParser.END_DOCUMENT) {
+                            when (eventType) {
+                                XmlPullParser.START_TAG -> {
+                                    when (parser.name.lowercase(Locale.US)) {
+                                        "trkpt", "rtept" -> {
+                                            val lat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
+                                            val lon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
+                                            if (lat != null && lon != null) {
+                                                pts.add(GeoPoint(lat, lon))
+                                            }
+                                        }
+                                        "name" -> inNameTag = true
+                                    }
+                                }
+                                XmlPullParser.TEXT -> {
+                                    if (inNameTag && trackName == null) {
+                                        val txt = parser.text?.trim()
+                                        if (!txt.isNullOrBlank()) trackName = txt
+                                    }
+                                }
+                                XmlPullParser.END_TAG -> {
+                                    if (parser.name.equals("name", ignoreCase = true)) {
+                                        inNameTag = false
+                                    }
+                                }
+                            }
+                            eventType = parser.next()
+                        }
+                    }
+                    if (pts.isEmpty()) return@withContext null
+
+                    // 지도 성능 보호를 위해 포인트가 너무 많으면 최대 500개 수준으로 균등 샘플링
+                    val step = if (pts.size > 500) (pts.size / 500).coerceAtLeast(1) else 1
+                    val sampled = pts.filterIndexed { index, _ -> index % step == 0 || index == pts.lastIndex }
+
+                    OutdoorCourse(
+                        id = "gpx_${System.currentTimeMillis()}",
+                        name = "📂 ${trackName ?: fileName.removeSuffix(".gpx")}",
+                        summary = "GPX 직접 로드 (원본 ${pts.size}포인트)",
+                        points = sampled
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            if (parsedCourse != null) {
+                activeOutdoorCourseState.value = parsedCourse
+                addLog("GPX", "코스 로드 완료: ${parsedCourse.name} (${parsedCourse.points.size}pt)", Color(0xFF34D399))
+                osmdroidMapViewRef?.let { mv ->
+                    if (parsedCourse.points.isNotEmpty()) {
+                        mv.controller.animateTo(parsedCourse.points.first())
+                        mv.controller.setZoom(12.0)
+                    }
+                    mv.invalidate()
+                }
+            } else {
+                addLog("GPX", "GPX 파일을 읽지 못했습니다. 트랙 포인트(<trkpt>)가 포함된 파일인지 확인하세요.", Color(0xFFFB7185))
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -908,48 +1020,45 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.ACCESS_COARSE_LOCATION
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            perms.add(Manifest.permission.BLUETOOTH_SCAN)
-            perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        permissionLauncher.launch(perms.toTypedArray())
-    }
-
-    private fun buildWorkouts(): List<WorkoutPlan> = listOf(
-        WorkoutPlan("fri_vo2", "[금] VO₂max 4×3분 + 오픈 (60 TSS)", false, listOf(
-            WorkoutStep("1단계 워밍업", 720, 120, 88),
-            WorkoutStep("2단계 VO₂max 4×3분", 720, 220, 94),
-            WorkoutStep("3단계 쿨다운", 600, 98, 85)
-        )),
-        WorkoutPlan("mon_threshold", "[월] 진성 Z4 역치 3×12분 (193~199W)", false, listOf(
-            WorkoutStep("1단계 워밍업", 720, 120, 90),
-            WorkoutStep("2단계 Z4 역치 1세트", 720, 193, 90),
-            WorkoutStep("3단계 회복 1", 240, 100, 85),
-            WorkoutStep("4단계 Z4 역치 2세트", 720, 196, 90),
-            WorkoutStep("5단계 회복 2", 240, 100, 85),
-            WorkoutStep("6단계 Z4 역치 3세트", 720, 199, 90),
-            WorkoutStep("7단계 쿨다운", 480, 105, 85)
-        )),
-        WorkoutPlan("tue_z2_torque", "[화] Z2 베이스 + 업힐 토크 드릴 3×3분", false, listOf(
-            WorkoutStep("1단계 워밍업", 600, 105, 86),
-            WorkoutStep("2단계 Z2 베이스", 1920, 122, 88),
-            WorkoutStep("3단계 토크 드릴", 180, 148, 68),
-            WorkoutStep("4단계 쿨다운", 600, 98, 84)
-        )),
-        WorkoutPlan("thu_recovery", "[목] Z1~Z2 능동 회복 45분 (110W)", false, listOf(
-            WorkoutStep("1단계 워밍업 스핀", 600, 98, 88),
-            WorkoutStep("2단계 회복 순환", 1620, 110, 90),
-            WorkoutStep("3단계 쿨다운", 480, 95, 86)
-        )),
-        WorkoutPlan("sat_endurance", "[토] 장거리 지구력 + 역치 2×15분", false, listOf(
-            WorkoutStep("1단계 웜업", 900, 122, 88),
-            WorkoutStep("2단계 Z2 지구력", 1800, 122, 88),
-            WorkoutStep("3단계 역치 1세트", 900, 186, 88),
-            WorkoutStep("4단계 쿨다운", 600, 105, 85)
-        )),
-        WorkoutPlan("free_ride", "🆓 [프리라이딩] 자유 주행", true, emptyList())
+    private fun buildOutdoorCourses(): List<OutdoorCourse> = listOf(
+        OutdoorCourse(
+            id = "none",
+            name = "코스 없음 (자유 야외 주행)",
+            summary = "자유 라이딩 모드",
+            points = listOf(GeoPoint(35.228, 128.508))
+        ),
+        OutdoorCourse(
+            id = "goseong_b",
+            name = "고성공룡나라 그란폰도 B코스 (118.8km / 1,252m)",
+            summary = "핵심 업힐 2.49km 평균 9.4% · 후반 체력 분배 중요",
+            points = listOf(
+                GeoPoint(35.228, 128.508),
+                GeoPoint(35.160, 128.430),
+                GeoPoint(35.095, 128.360),
+                GeoPoint(34.975, 128.320)
+            )
+        ),
+        OutdoorCourse(
+            id = "cheonwangjae",
+            name = "천왕재 앞 CU 왕복 (71.9km / 266m)",
+            summary = "평지~완경사 순항 · Z2~Z3 페이싱 연습",
+            points = listOf(
+                GeoPoint(35.228, 128.508),
+                GeoPoint(35.290, 128.560),
+                GeoPoint(35.340, 128.610),
+                GeoPoint(35.228, 128.508)
+            )
+        ),
+        OutdoorCourse(
+            id = "okcheonsa",
+            name = "옥천사 업힐 벤치마크 (2.71km / +256m / 9.4%)",
+            summary = "실측 PR 16:41 · 차기 목표 15분대 돌파",
+            points = listOf(
+                GeoPoint(35.070, 128.250),
+                GeoPoint(35.078, 128.258),
+                GeoPoint(35.086, 128.266)
+            )
+        )
     )
 
     @Composable
@@ -959,6 +1068,9 @@ class MainActivity : ComponentActivity() {
             val defaults = buildWorkouts()
             if (reportWorkout != null) listOf(reportWorkout!!) + defaults else defaults
         }
+        val outdoorCourses = remember { buildOutdoorCourses() }
+        var showCourseMenu by remember { mutableStateOf(false) }
+        val selectedCourse by activeOutdoorCourseState
         var selectedTab by remember { mutableIntStateOf(0) }
         var selectedWorkoutIdx by remember { mutableIntStateOf(0) }
         var showWorkoutMenu by remember { mutableStateOf(false) }
@@ -1005,11 +1117,11 @@ class MainActivity : ComponentActivity() {
             while (true) {
                 kstText = "${sdf.format(Date())} KST · FTP 197W · LTHR 147"
                 val isIndoorMode = (selectedTab == 0)
-                activeWorkoutNameForAi = if (isIndoorMode) activeWorkout.name else "야외 자유 주행"
+                activeWorkoutNameForAi = if (isIndoorMode) activeWorkout.name else (activeOutdoorCourseState.value?.name ?: "야외 자유 주행")
                 activeStepNameForAi = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
                     activeWorkout.steps[currentStepIdx].name
                 } else {
-                    "야외/자유 주행"
+                    activeOutdoorCourseState.value?.summary ?: "야외/자유 주행"
                 }
 
                 // 1초 주기로 타이머 및 시뮬레이션/누적 통계 갱신
@@ -1367,7 +1479,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    // 네이티브 osmdroid 야외 지도 (고성 업힐 경로 제거, 순수 기준 위치 표시)
+                    // 네이티브 osmdroid 야외 지도 + 내 위치 버튼 + 코스 선택 + 시작/정지/종료
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1382,19 +1494,88 @@ class MainActivity : ComponentActivity() {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("🗺️ 실시간 야외 지도 (osmdroid)", color = Color(0xFFFBBF24), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("창원/마산 내서 기준 · 35.25°N 128.51°E", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "📂 GPX",
+                                    color = Color(0xFF34D399),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color(0xFF10B981).copy(alpha = 0.15f))
+                                        .border(1.dp, Color(0xFF34D399).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            gpxPickerLauncher.launch(arrayOf("*/*"))
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                                Box {
+                                    Text(
+                                        if (selectedCourse == null || selectedCourse?.id == "none") "코스 선택 ▾" else "코스 변경 ▾",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(Color(0xFF0EA5E9).copy(alpha = 0.15f))
+                                            .border(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                            .clickable { showCourseMenu = true }
+                                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                    DropdownMenu(
+                                        expanded = showCourseMenu,
+                                        onDismissRequest = { showCourseMenu = false },
+                                        modifier = Modifier.background(Color(0xFF0F172A))
+                                    ) {
+                                        outdoorCourses.forEach { course ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Column {
+                                                        Text(course.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        Text(course.summary, color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                                    }
+                                                },
+                                                onClick = {
+                                                    activeOutdoorCourseState.value = course
+                                                    showCourseMenu = false
+                                                    addLog("코스", "야외 코스 설정: ${course.name}", Color(0xFF38BDF8))
+                                                    osmdroidMapViewRef?.let { mv ->
+                                                        if (course.points.isNotEmpty()) {
+                                                            mv.controller.animateTo(course.points.first())
+                                                            mv.controller.setZoom(if (course.points.size > 1) 11.5 else 14.0)
+                                                        }
+                                                        mv.invalidate()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (selectedCourse != null && selectedCourse?.id != "none") {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "🚩 ${selectedCourse!!.name}",
+                                color = Color(0xFF34D399),
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Spacer(Modifier.height(6.dp))
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(200.dp)
+                                .height(190.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
                         ) {
                             AndroidView(
                                 factory = { ctx ->
                                     MapView(ctx).apply {
+                                        osmdroidMapViewRef = this
                                         setTileSource(TileSourceFactory.MAPNIK)
                                         setMultiTouchControls(true)
                                         controller.setZoom(14.0)
@@ -1402,19 +1583,118 @@ class MainActivity : ComponentActivity() {
                                         val startPoint = GeoPoint(35.228, 128.508)
                                         controller.setCenter(startPoint)
 
-                                        val marker = Marker(this).apply {
-                                            position = startPoint
-                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
-                                            title = "현재 기준 위치"
+                                        val locOverlay = MyLocationNewOverlay(GpsMyLocationProvider(ctx), this).apply {
+                                            enableMyLocation()
                                         }
-                                        overlays.add(marker)
+                                        myLocationOverlayRef = locOverlay
+                                        overlays.add(locOverlay)
                                     }
                                 },
                                 update = { mapView ->
+                                    // 기존 코스 폴리라인/마커 정리 후 현재 선택 코스 다시 그리기
+                                    mapView.overlays.removeAll { it is Polyline || it is Marker }
+                                    val course = activeOutdoorCourseState.value
+                                    if (course != null && course.points.size >= 2) {
+                                        val line = Polyline(mapView).apply {
+                                            setPoints(course.points)
+                                            outlinePaint.color = android.graphics.Color.parseColor("#38BDF8")
+                                            outlinePaint.strokeWidth = 9f
+                                        }
+                                        mapView.overlays.add(line)
+
+                                        val startMarker = Marker(mapView).apply {
+                                            position = course.points.first()
+                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                            title = "출발: ${course.name}"
+                                        }
+                                        val endMarker = Marker(mapView).apply {
+                                            position = course.points.last()
+                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                            title = "도착/정상"
+                                        }
+                                        mapView.overlays.add(startMarker)
+                                        mapView.overlays.add(endMarker)
+                                    }
                                     mapView.invalidate()
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
+
+                            // 우측 하단 '내 위치' 원터치 버튼
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0F172A).copy(alpha = 0.9f))
+                                    .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val myLoc = myLocationOverlayRef?.myLocation
+                                        val mv = osmdroidMapViewRef
+                                        if (myLoc != null && mv != null) {
+                                            mv.controller.animateTo(myLoc)
+                                            mv.controller.setZoom(16.0)
+                                            addLog("GPS", "현재 내 위치로 지도 이동 완료", Color(0xFF34D399))
+                                        } else {
+                                            mv?.controller?.animateTo(GeoPoint(35.228, 128.508))
+                                            addLog("GPS", "GPS 수신 대기 중입니다. 잠시 후 다시 눌러주세요.", Color(0xFFFBBF24))
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text("📍 내 위치", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+
+                        // 야외 탭: 시작 / 정지 / 종료 버튼 추가 (실내와 동일 동작 + 코스 정보 코칭 연동)
+                        Spacer(Modifier.height(8.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (!isRiding) {
+                                        resetCurrentRideStats()
+                                        syncReportFromGitHub(silent = true)
+                                        isRidingState.value = true
+                                        isPausedState.value = false
+                                        lastBriefSec = elapsedSecState.intValue
+                                        startForegroundCoachingService()
+                                        val cName = selectedCourse?.name ?: "자유 야외 주행"
+                                        askGemini("SESSION_START", "야외 라이딩 시작 (코스: $cName)")
+                                    }
+                                },
+                                enabled = !isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("▶  시작", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (!isRiding) Color.White else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isPausedState.value = !isPausedState.value
+                                    voiceManager.speak(if (isPausedState.value) "일시정지합니다." else "재개합니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text(if (isPaused) "▶  재개" else "⏸  정지", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color(0xFF07090E) else Color(0xFF64748B)) }
+
+                            Button(
+                                onClick = {
+                                    isRidingState.value = false
+                                    isPausedState.value = false
+                                    stopForegroundCoachingService()
+                                    saveRideToIndividualFile()
+                                    voiceManager.speak("총 ${elapsedSecState.intValue / 60}분 야외 라이딩을 개별 파일로 저장했습니다.")
+                                },
+                                enabled = isRiding,
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48), disabledContainerColor = Color(0xFF1E293B)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).height(44.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) { Text("■  종료", fontSize = 13.sp, fontWeight = FontWeight.Black, color = if (isRiding) Color.White else Color(0xFF64748B)) }
                         }
                     }
                 }
