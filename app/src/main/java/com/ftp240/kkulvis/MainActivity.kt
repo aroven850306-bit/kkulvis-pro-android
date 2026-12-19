@@ -1012,6 +1012,53 @@ class MainActivity : ComponentActivity() {
                     "야외/자유 주행"
                 }
 
+                // 1초 주기로 타이머 및 시뮬레이션/누적 통계 갱신
+                if (isRidingState.value && !isPausedState.value) {
+                    elapsedSecState.intValue += 1
+                    recordLiveSampleForCoaching(powerState.intValue, hrState.intValue)
+
+                    if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
+                        effectiveStepSec += 1
+                        val curStep = activeWorkout.steps[currentStepIdx]
+                        if (effectiveStepSec >= curStep.durationSec) {
+                            if (currentStepIdx < activeWorkout.steps.lastIndex) {
+                                currentStepIdx += 1
+                                effectiveStepSec = 0
+                                val nextStep = activeWorkout.steps[currentStepIdx]
+                                askGemini("STEP_CHANGE", "다음 단계 전환: ${nextStep.name} (목표 ${nextStep.targetWatts}W)")
+                            }
+                        }
+                    }
+
+                    // 주기적 AI 브리핑
+                    val interval = briefIntervalSecState.intValue
+                    if (interval > 0 && elapsedSecState.intValue - lastBriefSec >= interval) {
+                        lastBriefSec = elapsedSecState.intValue
+                        askGemini("PERIODIC_BRIEFING", "${elapsedSecState.intValue / 60}분 경과 정기 브리핑")
+                    }
+                }
+
+                if (isSimulatingState.value) {
+                    val targetW = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
+                        activeWorkout.steps[currentStepIdx].targetWatts
+                    } else 145
+                    val simW = (targetW + (-8..8).random()).coerceAtLeast(60)
+                    powerState.intValue = simW
+                    hrState.intValue = (118 + (simW / 6) + (-2..2).random()).coerceIn(95, 173)
+                    cadenceState.intValue = (86 + (-3..4).random())
+                }
+
+                delay(1000L)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF07090E))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            if (selectedTab == 0 || selectedTab == 1) {
                 Spacer(Modifier.height(8.dp))
 
                 if (selectedTab == 0) {
