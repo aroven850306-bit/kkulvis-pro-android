@@ -8,25 +8,18 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 class GeminiCoachEngine(private val apiKey: String) {
-    private val client = OkHttpClient()
-    private val reportUrl = "https://raw.githubusercontent.com/aroven850306-bit/fitness-data-sync/main/unified_coaching_state.json"
 
-    suspend fun fetchLatestReportSummary(): String = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder().url("$reportUrl?t=${System.currentTimeMillis()}").build()
-            client.newCall(req).execute().use { res ->
-                if (!res.isSuccessful) return@withContext "기본 백데이터 (FTP 197W, LTHR 147bpm)"
-                val json = JSONObject(res.body?.string() ?: "{}")
-                val l1 = json.optJSONObject("layer1_daily")
-                val tb = json.optJSONObject("training_balance_latest")
-                "준비도 ${l1?.optString("effective_grade", "B")}등급 · CTL ${tb?.optString("ctl", "30.2")} / ATL ${tb?.optString("atl", "30.5")} / TSB ${tb?.optString("tsb", "-0.3")}"
-            }
-        } catch (e: Exception) {
-            "내장 백데이터 (CTL 30.2 / ATL 30.5 / TSB -0.3)"
-        }
-    }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
+
+    // 기본 모델: gemini-2.5-flash (필요 시 gemini-2.0-flash 폴백)
+    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
 
     suspend fun askCoach(
         eventType: String,
@@ -34,37 +27,83 @@ class GeminiCoachEngine(private val apiKey: String) {
         reportSummary: String,
         power: Int,
         hr: Int,
-        cadence: Int
+        cadence: Int,
+        systemPrompt: String = "",
+        temperature: Double = 0.65
     ): String = withContext(Dispatchers.IO) {
-        val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.8-flash")
-        val sys = "당신은 'FTP 240W 프로젝트' 전담 코치 '꿀비스'(라이더: 후니훈). 공식 FTP 197W, LTHR 147bpm. 백데이터: $reportSummary. 팀 카 무전처럼 2문장으로 간결하게 말하세요."
-        val usr = "이벤트:$eventType / 내용:$detail / 현재 파워:${power}W, 심박:${hr}bpm, 케이던스:${cadence}rpm"
+        val cleanedKey = apiKey.trim()
+        if (cleanedKey.isBlank()) {
+            return@withContext "[API 오류] Gemini API 키가 비어 있습니다. 설정에서 키를 입력해 주세요."
+        }
 
-        val bodyJson = JSONObject().apply {
-            put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
-            put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", usr)))))
-        }.toString()
+        val userPrompt = buildString {
+            appendLine("[이벤트] $eventType")
+            appendLine("[라이더 요청/상황] $detail")
+            appendLine("[순간 센서] 파워 ${power}W | 심박 ${hr}bpm | 케이던스 ${cadence}rpm")
+            appendLine()
+            appendLine("[백그라운드 & 실시간 주행 데이터]")
+            appendLine(reportSummary)
+        }
+
+        val effectiveSystem = systemPrompt.ifBlank {
+            "당신은 풍부한 실전 경험을 가진 사이클링 전문 코치 '꿀비스'입니다. " +
+                "항상 제공된 실제 수치를 근거로 간결하고 실용적인 한국어 무전 코칭(2~3문장)을 제공하세요."
+        }
+
+        val payload = JSONObject().apply {
+            put("system_instruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", effectiveSystem)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", temperature.coerceIn(0.1, 1.2))
+                put("maxOutputTokens", 320)
+            })
+        }
+
+        val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        var lastError = ""
 
         for (model in models) {
             try {
-                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
-                val req = Request.Builder()
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$cleanedKey"
+                val request = Request.Builder()
                     .url(url)
-                    .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                    .post(body)
                     .build()
-                client.newCall(req).execute().use { res ->
-                    if (!res.isSuccessful) return@use
-                    val reply = JSONObject(res.body?.string() ?: "{}")
-                        .optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                        ?.optJSONObject(0)
-                        ?.optString("text")
-                    if (!reply.isNullOrBlank()) return@withContext reply.replace(Regex("[*#_`]"), "").trim()
+
+                client.newCall(request).execute().use { resp ->
+                    val respText = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        val json = JSONObject(respText)
+                        val text = json.optJSONArray("candidates")
+                            ?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                            ?.optJSONObject(0)
+                            ?.optString("text")
+                            ?.trim()
+                        if (!text.isNullOrBlank()) {
+                            return@withContext text
+                        }
+                        lastError = "$model 응답 본문이 비어 있습니다."
+                    } else {
+                        val errMsg = try {
+                            JSONObject(respText).optJSONObject("error")?.optString("message").orEmpty()
+                        } catch (_: Exception) {
+                            respText.take(120)
+                        }
+                        lastError = "$model HTTP ${resp.code}: $errMsg"
+                    }
                 }
-            } catch (_: Exception) {}
+            } catch (e: Exception) {
+                lastError = "$model 네트워크/예외: ${e.message}"
+            }
         }
-        "현재 파워 ${power}W, 심박 ${hr}bpm입니다. 리듬을 유지하세요."
+
+        "[API 오류] $lastError"
     }
 }
