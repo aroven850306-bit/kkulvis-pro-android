@@ -18,8 +18,8 @@ class GeminiCoachEngine(private val apiKey: String) {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // 기본 모델: gemini-2.5-flash (필요 시 gemini-2.0-flash 폴백)
-    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash")
+    // 기본 모델: gemini-3.8-flash (필요 시 gemini-2.5-flash 폴백)
+    private val models = listOf("gemini-3.8-flash", "gemini-2.5-flash")
 
     suspend fun askCoach(
         eventType: String,
@@ -29,7 +29,8 @@ class GeminiCoachEngine(private val apiKey: String) {
         hr: Int,
         cadence: Int,
         systemPrompt: String = "",
-        temperature: Double = 0.65
+        temperature: Double = 0.65,
+        preferredModels: List<String>? = null
     ): String = withContext(Dispatchers.IO) {
         val cleanedKey = apiKey.trim()
         if (cleanedKey.isBlank()) {
@@ -66,8 +67,9 @@ class GeminiCoachEngine(private val apiKey: String) {
 
         val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
         var lastError = ""
+        val targetModels = if (!preferredModels.isNullOrEmpty()) preferredModels else models
 
-        for (model in models) {
+        for (model in targetModels) {
             try {
                 val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$cleanedKey"
                 val request = Request.Builder()
