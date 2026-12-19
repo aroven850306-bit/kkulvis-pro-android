@@ -1728,6 +1728,7 @@ class MainActivity : ComponentActivity() {
                                     mapView.invalidate()
                                 },
                                 modifier = Modifier.fillMaxSize()
+                            )
                             // 우측 하단 '내 위치' 원터치 버튼 (중앙 고정 재활성화 포함)
                             Box(
                                 modifier = Modifier
