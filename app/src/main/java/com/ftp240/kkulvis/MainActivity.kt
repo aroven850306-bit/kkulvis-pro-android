@@ -6,12 +6,15 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.util.Xml
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -639,6 +642,50 @@ class MainActivity : ComponentActivity() {
         setContent {
             KkulvisNativeApp()
         }
+
+        // 알림창의 [꿀비스 종료] 버튼으로 앱이 새로 열린 경우
+        if (intent?.action == CoachingForegroundService.ACTION_EXIT_APP) {
+            exitApp()
+        }
+    }
+
+    // 앱이 떠 있는 상태에서 알림창의 [꿀비스 종료]를 누른 경우
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == CoachingForegroundService.ACTION_EXIT_APP) {
+            exitApp()
+        }
+    }
+
+    // ── 앱 완전 종료 ──────────────────────────────────────────
+    // 라이딩 중이면 기록을 먼저 저장하고, 핸즈프리·마이크·음성·센서 스캔·포그라운드 서비스·WakeLock을
+    // 모두 정리한 뒤 앱 프로세스까지 종료 (블루투스 센서 연결도 함께 끊김)
+    private var isExiting = false
+
+    private fun exitApp() {
+        if (isExiting) return
+        isExiting = true
+        try {
+            if (isRidingState.value) {
+                isRidingState.value = false
+                isPausedState.value = false
+                saveRideToIndividualFile()
+            }
+            handsFreeState.value = false
+            isListeningState.value = false
+            isSimulatingState.value = false
+            cancelAllVoiceLoops()
+            voiceManager.stopSpeaking()
+        } catch (_: Exception) {}
+        try { bleManager.stopScan() } catch (_: Exception) {}
+        releaseCpuWakeLock()
+        try { stopService(Intent(this, CoachingForegroundService::class.java)) } catch (_: Exception) {}
+        finishAndRemoveTask()
+        // onDestroy(음성 엔진 해제)가 끝날 시간을 잠깐 준 뒤 프로세스 종료
+        Handler(Looper.getMainLooper()).postDelayed({
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, 500L)
     }
 
     override fun onResume() {
@@ -1615,6 +1662,12 @@ class MainActivity : ComponentActivity() {
         var questionInput by remember { mutableStateOf("") }
         var showApiDialog by remember { mutableStateOf(false) }
         var wakeWordInput by remember { mutableStateOf(wakeWordState.value) }
+        var showExitDialog by remember { mutableStateOf(false) }
+
+        // 뒤로가기: 앱을 닫지 않고 백그라운드로 보냄 (핸즈프리·라이딩 기록 유지). 완전 종료는 [⏻ 종료] 버튼
+        BackHandler {
+            moveTaskToBack(true)
+        }
 
         val activeWorkout = workouts[selectedWorkoutIdx.coerceIn(0, workouts.lastIndex)]
         val power by powerState
@@ -1729,15 +1782,28 @@ class MainActivity : ComponentActivity() {
                         "SYNCING" -> Triple("⏳ 동기화 중...", Color(0xFFFDE68A), Color(0xFF78350F))
                         else -> Triple("🔴 미연결", Color(0xFFFCA5A5), Color(0xFF7F1D1D))
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(syncBg.copy(alpha = 0.65f))
-                            .border(1.dp, syncColor.copy(alpha = 0.6f), RoundedCornerShape(50))
-                            .clickable { syncReportFromGitHub(silent = false) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                    ) {
-                        Text(syncLabel, color = syncColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(syncBg.copy(alpha = 0.65f))
+                                .border(1.dp, syncColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                                .clickable { syncReportFromGitHub(silent = false) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(syncLabel, color = syncColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        // 앱 완전 종료 버튼
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF7F1D1D).copy(alpha = 0.55f))
+                                .border(1.dp, Color(0xFFFB7185).copy(alpha = 0.6f), RoundedCornerShape(50))
+                                .clickable { showExitDialog = true }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text("⏻ 종료", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
                 }
                 Spacer(Modifier.height(4.dp))
@@ -3081,6 +3147,40 @@ class MainActivity : ComponentActivity() {
                         selectedRideFile = null
                     }) {
                         Text("이 파일 삭제", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
+        // 앱 종료 확인 팝업
+        if (showExitDialog) {
+            val ridingNow = isRiding
+            AlertDialog(
+                onDismissRequest = { showExitDialog = false },
+                containerColor = Color(0xFF0F172A),
+                title = { Text("⏻ 꿀비스 종료", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Black) },
+                text = {
+                    Text(
+                        if (ridingNow) {
+                            "지금 라이딩 기록 중입니다 (${formatSec(elapsedSec)}).\n지금까지의 기록을 저장하고 종료할까요?\n\n핸즈프리·센서 연결·백그라운드 코칭도 모두 꺼집니다."
+                        } else {
+                            "꿀비스를 완전히 종료할까요?\n\n핸즈프리·센서 연결·백그라운드 코칭이 모두 꺼집니다."
+                        },
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 12.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showExitDialog = false
+                        exitApp()
+                    }) {
+                        Text(if (ridingNow) "저장 후 종료" else "종료", color = Color(0xFFFB7185), fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showExitDialog = false }) {
+                        Text("취소", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
                     }
                 }
             )
