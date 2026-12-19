@@ -876,6 +876,105 @@ class MainActivity : ComponentActivity() {
         "PRO" -> "2.5 Pro" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
         else -> {
             val deep = eventType == "RIDER_VOICE_QUESTION" && isDeepQuestion(detail)
+            if (deep) {
+                "2.5 Pro(심층)" to listOf("gemini-2.5-pro", "gemini-3.8-flash", "gemini-2.5-flash")
+            } else {
+                "3.8 Flash(기본)" to listOf("gemini-3.8-flash", "gemini-2.5-flash")
+            }
+        }
+    }
+
+    private fun tonePersonaInstruction(tone: String): String = when (tone) {
+        "수다형" -> "친한 절친 코치처럼 공감과 추임새를 섞어 밝고 친근하게 말하세요. 단, 핵심 숫자와 행동 지침은 반드시 포함하세요."
+        "완벽주의" -> "냉정하고 정밀한 스포츠 데이터 분석가처럼 감정 없이 수치·비율·목표 오차만 정확히 교정하세요."
+        "다혈질" -> "월드투어 팀카의 열혈 감독처럼 강렬하고 직설적인 반말/감탄사로 정신을 번쩍 들게 코칭하세요. 단, 욕설은 쓰지 마세요."
+        else -> "차분하고 신뢰감 있는 팀카 무전 코치처럼 군더더기 없이 담백하고 간결하게 핵심만 전달하세요."
+    }
+
+    private fun classifyUtteranceType(text: String): String {
+        val t = text.trim()
+        return if (t.endsWith("?") || Regex("(을까|할까|될까|인가|인지|어때|어떨까|무엇|뭐야|왜|언제|어디|몇)").containsMatchIn(t)) {
+            "의문문"
+        } else {
+            "평서문"
+        }
+    }
+
+    private fun stopVoiceSafe() {
+        try {
+            voiceManager.stopListening()
+        } catch (_: Exception) {}
+    }
+
+    private fun cancelAllVoiceLoops() {
+        handsFreeJob?.cancel()
+        handsFreeJob = null
+        pttJob?.cancel()
+        pttJob = null
+        stopVoiceSafe()
+    }
+
+    private fun startHandsFreeWakeLoop() {
+        cancelAllVoiceLoops()
+        handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
+            while (handsFreeState.value) {
+                handsFreeStageState.value = "WAKE"
+                var heard = ""
+                var done = false
+                voiceManager.startListening { spoken ->
+                    if (!done) {
+                        done = true
+                        heard = spoken.trim()
+                    }
+                }
+                val startMs = System.currentTimeMillis()
+                while (!done && handsFreeState.value && System.currentTimeMillis() - startMs < 9000L) {
+                    delay(150)
+                }
+                stopVoiceSafe()
+                if (!handsFreeState.value) break
+
+                val wakeWords = wakeWordState.value
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .ifEmpty { listOf("꿀비스") }
+
+                val matched = heard.isNotBlank() && wakeWords.any { heard.contains(it, ignoreCase = true) }
+                if (matched) {
+                    handsFreeStageState.value = "COMMAND"
+                    addLog("호출감지", "\"$heard\" → 질문 대기", Color(0xFFFBBF24))
+                    voiceManager.speak("예! 후니훈.")
+                    delay(1100)
+                    if (!handsFreeState.value) break
+
+                    var cmd = ""
+                    var cmdDone = false
+                    voiceManager.startListening { spoken ->
+                        if (!cmdDone) {
+                            cmdDone = true
+                            cmd = spoken.trim()
+                        }
+                    }
+                    val cmdStartMs = System.currentTimeMillis()
+                    while (!cmdDone && handsFreeState.value && System.currentTimeMillis() - cmdStartMs < 10000L) {
+                        delay(150)
+                    }
+                    stopVoiceSafe()
+                    if (cmd.isNotBlank()) {
+                        val uType = classifyUtteranceType(cmd)
+                        addLog("핸즈프리[$uType]", cmd, Color(0xFFE2E8F0))
+                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cmd")
+                    }
+                    handsFreeStageState.value = "WAKE"
+                    delay(900)
+                } else {
+                    delay(350)
+                }
+            }
+        }
+    }
+
     // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 일상 대화 + 현재 누적 + 실시간 추세) 반영 코칭
     private fun askGemini(eventType: String, detail: String) {
         sessionMemory.add("Q($eventType): $detail")
