@@ -902,6 +902,11 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (l1.has("hrv_today") && !l1.isNull("hrv_today")) {
                                     jsonHrv = "${l1.optDouble("hrv_today").toInt()}ms (7일 평균 ${l1.optDouble("hrv_7d_avg", 0.0)}ms)"
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+
                     // HTML 보고서 [03] 주간 훈련 계획(.day-row) 및 WORKOUT_BLUEPRINTS 파싱
                     val parsedBlueprints = mutableMapOf<String, WorkoutPlan>()
                     try {
