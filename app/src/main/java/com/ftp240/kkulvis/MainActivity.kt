@@ -54,6 +54,7 @@ import com.ftp240.kkulvis.ble.BleSensorManager
 import com.ftp240.kkulvis.ble.ScannedBleDevice
 import com.ftp240.kkulvis.service.CoachingForegroundService
 import com.ftp240.kkulvis.voice.VoiceCoachManager
+import com.ftp240.kkulvis.voice.WakeWordMatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -583,6 +584,7 @@ class MainActivity : ComponentActivity() {
         refreshRideFiles()
 
         voiceManager = VoiceCoachManager(this)
+        voiceManager.wakeWords = WakeWordMatcher.parse(wakeWordState.value)
         aiEngine = GeminiCoachEngine(customApiKeyState.value)
         bleManager = BleSensorManager(
             context = this,
@@ -967,22 +969,18 @@ class MainActivity : ComponentActivity() {
                 stopVoiceSafe()
                 if (!handsFreeState.value) break
 
-                val wakeWords = wakeWordState.value
-                    .split(",")
-                    .map { it.trim() }
-                    .filter { it.isNotBlank() }
-                    .ifEmpty { listOf("꿀비스") }
-                val heardNoSpace = heard.replace(" ", "")
-                val matchedWord = wakeWords.firstOrNull { w ->
-                    heardNoSpace.contains(w.replace(" ", ""), ignoreCase = true)
-                }
-                if (heard.isBlank() || matchedWord == null) {
+                // 설정한 호출어 + 비슷한 발음(굴비스/쿨비스/을비스/꿀비 등)을 자동으로 인식
+                val wakeMatch = WakeWordMatcher.find(heard, WakeWordMatcher.parse(wakeWordState.value))
+                if (wakeMatch == null) {
                     delay(300)
                     continue
                 }
+                if (!wakeMatch.isExact) {
+                    addLog("핸즈프리", "'${wakeMatch.heardAs}' → '${wakeMatch.wakeWord}' 호출로 인식", Color(0xFF94A3B8))
+                }
 
                 // "꿀비스 지금 파워 어때?"처럼 호출어 뒤에 질문이 붙어 있으면 바로 처리
-                var question = heard.substringAfter(matchedWord, "").trim()
+                var question = wakeMatch.remainder
 
                 if (question.length < 2) {
                     handsFreeStageState.value = "COMMAND"
@@ -991,7 +989,7 @@ class MainActivity : ComponentActivity() {
                     if (!handsFreeState.value) break
 
                     var gotQuestion = false
-                    voiceManager.startListening { spoken: String ->
+                    voiceManager.startListening(emitOnWake = false) { spoken: String ->
                         if (!gotQuestion) {
                             gotQuestion = true
                             question = spoken.trim()
@@ -2354,7 +2352,7 @@ class MainActivity : ComponentActivity() {
                                         delay(800)
                                         if (!isListeningState.value) return@launch
                                         var gotResult = false
-                                        voiceManager.startListening { spoken: String ->
+                                        voiceManager.startListening(emitOnWake = false) { spoken: String ->
                                             if (gotResult) return@startListening
                                             gotResult = true
                                             isListeningState.value = false
@@ -2648,7 +2646,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(
                                 value = wakeWordInput,
                                 onValueChange = { wakeWordInput = it },
-                                label = { Text("핸즈프리 호출어 (쉼표로 여러 개)", fontSize = 10.sp) },
+                                label = { Text("핸즈프리 호출어 (비슷한 발음은 자동 인식)", fontSize = 10.sp) },
                                 placeholder = { Text("예: 꿀비스, 꿀비, 코치야", fontSize = 11.sp) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
@@ -2657,6 +2655,7 @@ class MainActivity : ComponentActivity() {
                                 onClick = {
                                     val saved = wakeWordInput.trim().ifBlank { "꿀비스" }
                                     wakeWordState.value = saved
+                                    voiceManager.wakeWords = WakeWordMatcher.parse(saved)
                                     wakeWordInput = saved
                                     prefs.edit().putString("wake_word", saved).apply()
                                     addLog("설정", "핸즈프리 호출어 저장됨: '$saved'", Color(0xFF34D399))
