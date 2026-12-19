@@ -182,6 +182,9 @@ class MainActivity : ComponentActivity() {
     private var activeOutdoorCourseState = mutableStateOf<OutdoorCourse?>(null)
     private var osmdroidMapViewRef: MapView? = null
     private var myLocationOverlayRef: MyLocationNewOverlay? = null
+
+    private fun resetCurrentRideStats() {
+        ridePowerSum = 0L
         ridePowerCount = 0
         rideHrSum = 0L
         rideHrCount = 0
