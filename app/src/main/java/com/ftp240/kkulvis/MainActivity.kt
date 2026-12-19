@@ -275,6 +275,38 @@ class MainActivity : ComponentActivity() {
         return "- 실시간 추세(30초/3분): 파워 ${String.format(Locale.US, "%.0f", p30)}W/${String.format(Locale.US, "%.0f", p180)}W | 심박 ${String.format(Locale.US, "%.0f", h30)}/${String.format(Locale.US, "%.0f", h180)}bpm | 감지 시그널: $flagText"
     }
 
+    // 라이딩 진행 중일 때 코치에게 넘길 누적 데이터 요약 블록 (FTP 197W 기준)
+    private fun buildActiveRideCumulativeBlock(): String {
+        if (!isRidingState.value && elapsedSecState.intValue <= 0 && ridePowerCount == 0) return ""
+        val sec = elapsedSecState.intValue
+        val min = sec / 60
+        val avgP = if (ridePowerCount > 0) (ridePowerSum / ridePowerCount).toInt() else powerState.intValue
+        val avgH = if (rideHrCount > 0) (rideHrSum / rideHrCount).toInt() else hrState.intValue
+        val kj = (ridePowerSum / 1000.0) // 1초 샘플 기준 누적 kJ
+        val ftp = 197.0
+        val approxIf = if (avgP > 0) avgP / ftp else 0.0
+        val approxTss = if (sec > 0 && approxIf > 0.0) (sec / 3600.0) * approxIf * approxIf * 100.0 else 0.0
+        val avgEf = if (avgP > 0 && avgH > 0) String.format(Locale.US, "%.2f", avgP.toFloat() / avgH) else "-"
+        val avgL = if (rideDynCount > 0) rideBalSum / rideDynCount else balanceLeftState.doubleValue
+        val avgR = (100.0 - avgL).coerceIn(0.0, 100.0)
+        val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
+        val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
+        val stateLabel = if (isRidingState.value) {
+            if (isPausedState.value) "일시정지 중" else "진행 중"
+        } else {
+            "직전 세션 잔여 버퍼"
+        }
+
+        return buildString {
+            appendLine("[진행 중 라이딩 누적 데이터 ($stateLabel)]")
+            appendLine("- 경과: ${formatSec(sec)} (${min}분) | 워크아웃: $activeWorkoutNameForAi | 단계: $activeStepNameForAi")
+            appendLine("- 누적 파워: 평균 ${avgP}W (최대 ${rideMaxPower}W) | 누적 일량: ${String.format(Locale.US, "%.1f", kj)}kJ | 근사 IF ${String.format(Locale.US, "%.2f", approxIf)} / 근사 TSS ${String.format(Locale.US, "%.0f", approxTss)}")
+            appendLine("- 누적 심박/효율: 평균 ${avgH}bpm (최대 ${rideMaxHr}bpm) | 누적 EF $avgEf")
+            appendLine("- 누적 페달링: L/R ${String.format(Locale.US, "%.1f:%.1f", avgL, avgR)} | TE ${String.format(Locale.US, "%.1f%%", avgTe)} | PS ${String.format(Locale.US, "%.1f%%", avgPs)}")
+            appendLine(buildLiveTrendSignals())
+        }.trim()
+    }
+
     private fun buildCurrentRideSnapshot(): String {
         val status = when {
             isRidingState.value && isPausedState.value -> "라이딩 일시정지"
@@ -940,46 +972,125 @@ class MainActivity : ComponentActivity() {
                     .map { it.trim() }
                     .filter { it.isNotBlank() }
                     .ifEmpty { listOf("꿀비스") }
+                val heardNoSpace = heard.replace(" ", "")
+                val matchedWord = wakeWords.firstOrNull { w ->
+                    heardNoSpace.contains(w.replace(" ", ""), ignoreCase = true)
+                }
+                if (heard.isBlank() || matchedWord == null) {
+                    delay(300)
+                    continue
+                }
 
-                val matched = heard.isNotBlank() && wakeWords.any { heard.contains(it, ignoreCase = true) }
-                if (matched) {
+                // "꿀비스 지금 파워 어때?"처럼 호출어 뒤에 질문이 붙어 있으면 바로 처리
+                var question = heard.substringAfter(matchedWord, "").trim()
+
+                if (question.length < 2) {
                     handsFreeStageState.value = "COMMAND"
-                    addLog("호출감지", "\"$heard\" → 질문 대기", Color(0xFFFBBF24))
                     voiceManager.speak("예! 후니훈.")
-                    delay(1100)
+                    delay(1300) // 대답 음성이 마이크에 다시 잡히지 않도록 잠깐 대기
                     if (!handsFreeState.value) break
 
-                    var cmd = ""
-                    var cmdDone = false
-                    voiceManager.startListening { spoken ->
-                        if (!cmdDone) {
-                            cmdDone = true
-                            cmd = spoken.trim()
+                    var gotQuestion = false
+                    voiceManager.startListening { spoken: String ->
+                        if (!gotQuestion) {
+                            gotQuestion = true
+                            question = spoken.trim()
                         }
                     }
-                    val cmdStartMs = System.currentTimeMillis()
-                    while (!cmdDone && handsFreeState.value && System.currentTimeMillis() - cmdStartMs < 10000L) {
+                    val qStartMs = System.currentTimeMillis()
+                    while (!gotQuestion && handsFreeState.value && System.currentTimeMillis() - qStartMs < 10000L) {
                         delay(150)
                     }
                     stopVoiceSafe()
-                    if (cmd.isNotBlank()) {
-                        val uType = classifyUtteranceType(cmd)
-                        addLog("핸즈프리[$uType]", cmd, Color(0xFFE2E8F0))
-                        askGemini("RIDER_VOICE_QUESTION", "[$uType] $cmd")
-                    }
-                    handsFreeStageState.value = "WAKE"
-                    delay(900)
+                }
+
+                handsFreeStageState.value = "WAKE"
+                if (!handsFreeState.value) break
+
+                if (question.isNotBlank()) {
+                    val uType = classifyUtteranceType(question)
+                    addLog("질문[$uType]", question, Color(0xFFE2E8F0))
+                    askGemini("RIDER_VOICE_QUESTION", "[$uType] $question")
+                    delay(1500)
                 } else {
-                    delay(350)
+                    addLog("핸즈프리", "질문이 인식되지 않았습니다. 다시 호출해 주세요.", Color(0xFFFBBF24))
+                }
+                delay(400)
+            }
+            handsFreeStageState.value = "WAKE"
+        }
+    }
+
+    // 질문이 사이클링/컨디션/훈련 맥락인지 판별 (false면 일반 상황으로 분리)
+    private fun isCyclingQuestion(eventType: String, detail: String): Boolean {
+        return when (eventType) {
+            "SESSION_START", "STEP_CHANGE", "PERIODIC_BRIEFING", "MANUAL_BRIEFING" -> true
+            "RIDER_VOICE_QUESTION" -> {
+                val cyclingRegex = Regex(
+                    "(파워|와트|심박|케이던스|페이스|존|ftp|lthr|tss|ctl|atl|tsb|acwr|hrv|rhr|수면|회복|컨디션|피로|업힐|오르막|경사|고성|옥천사|그란폰도|클릿|인솔|밸런스|페달|워크아웃|인터벌|브리핑|보급|젤|물|로라|라이딩|자전거|웜업|쿨다운|ef|np)"
+                )
+                cyclingRegex.containsMatchIn(detail.lowercase(Locale.ROOT))
+            }
+            else -> false
+        }
+    }
+
+    // 직전 2~3개 AI 답변에서 핵심 숫자·단위 토큰과 키워드를 추출
+    private fun extractKeyTokensForAntiRepeat(replies: List<String>): String {
+        val numberTokens = LinkedHashSet<String>()
+        val keywordTokens = LinkedHashSet<String>()
+        val numRegex = Regex("""[+-]?\d+(?:\.\d+)?\s*(?:W|w|bpm|rpm|ms|h|시간|분|초|%|kJ|TSS|CTL|ATL|TSB|EF|등급|점)?""")
+        val kwPool = listOf(
+            "FTP", "LTHR", "CTL", "ATL", "TSB", "ACWR", "HRV", "RHR", "EF", "TSS",
+            "수면", "수면부채", "회복", "준비도", "밸런스", "케이던스", "드리프트", "업힐", "보급"
+        )
+
+        replies.forEach { reply ->
+            numRegex.findAll(reply).forEach { m ->
+                val tok = m.value.trim()
+                if (tok.length >= 2 && numberTokens.size < 14) {
+                    numberTokens.add(tok)
                 }
             }
+            kwPool.forEach { kw ->
+                if (reply.contains(kw, ignoreCase = true) && keywordTokens.size < 10) {
+                    keywordTokens.add(kw)
+                }
+            }
+        }
+
+        val parts = mutableListOf<String>()
+        if (numberTokens.isNotEmpty()) parts.add("숫자/단위: ${numberTokens.joinToString(", ")}")
+        if (keywordTokens.isNotEmpty()) parts.add("키워드: ${keywordTokens.joinToString(", ")}")
+        return parts.joinToString(" | ")
+    }
+
+    // 직전 AI 답변에서 반복을 피해야 할 핵심 표현·숫자·키워드 추출 (라이딩/일반 분리)
+    private fun buildAntiRepeatHint(isCycling: Boolean): String {
+        val scopedEntries = sessionMemory.filter { entry ->
+            if (isCycling) !entry.startsWith("Q(GENERAL_CHAT):") && !entry.startsWith("A_GEN:")
+            else entry.startsWith("Q(GENERAL_CHAT):") || entry.startsWith("A_GEN:")
+        }
+        val recentAiReplies = scopedEntries
+            .filter { it.startsWith(if (isCycling) "A:" else "A_GEN:") }
+            .takeLast(3)
+            .map { it.removePrefix(if (isCycling) "A:" else "A_GEN:").trim() }
+        if (recentAiReplies.isEmpty()) return ""
+        val joined = recentAiReplies.joinToString(" / ").take(240)
+        val extracted = extractKeyTokensForAntiRepeat(recentAiReplies)
+        return buildString {
+            append("[직전 답변 중복 금지] 직전 답변($joined)과 같은 문장 구조·인사·수치 나열을 반복하지 마세요.")
+            if (extracted.isNotBlank()) append(" 금지/재인용 주의 [$extracted] — 이미 말한 사실은 되풀이하지 말고 새 관점이나 다음 행동만 말하세요.")
         }
     }
 
     // 통합 성장 흐름(GitHub + SSOT + 개별 저장 파일 + 일상 대화 + 현재 누적 + 실시간 추세) 반영 코칭
     private fun askGemini(eventType: String, detail: String) {
-        sessionMemory.add("Q($eventType): $detail")
-        if (sessionMemory.size > 14) sessionMemory.removeAt(0)
+        val isCycling = isCyclingQuestion(eventType, detail)
+        val effectiveEventType = if (isCycling) eventType else "GENERAL_CHAT"
+
+        sessionMemory.add("Q($effectiveEventType): $detail")
+        if (sessionMemory.size > 16) sessionMemory.removeAt(0)
         // 라이딩 여부와 무관하게 질문 즉시 일상 대화 파일에 저장
         if (eventType == "RIDER_VOICE_QUESTION" || eventType == "MANUAL_BRIEFING") {
             appendDailyChatLog("USER", detail)
@@ -992,38 +1103,68 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             val engine = GeminiCoachEngine(activeKey)
-            val shortTermText = sessionMemory.takeLast(6).joinToString(" | ")
+            val shortTermText = if (isCycling) {
+                sessionMemory.filterNot { it.startsWith("A_GEN:") || it.startsWith("Q(GENERAL_CHAT):") }
+                    .takeLast(6)
+                    .joinToString(" | ")
+            } else {
+                sessionMemory.filter { it.startsWith("Q(GENERAL_CHAT):") || it.startsWith("A_GEN:") }
+                    .takeLast(6)
+                    .joinToString(" | ")
+            }
             val fileMemoryText = buildAllRideFilesContextForAi()
             val dailyChatText = buildTodayDailyChatContext()
-            val intentTag = classifyCoachingIntent(detail)
+            val intentTag = if (isCycling) classifyCoachingIntent(detail) else "일반상황/일상대화"
+            val antiRepeatHint = buildAntiRepeatHint(isCycling)
 
-            val systemPrompt = buildString {
-                appendLine(tonePersonaInstruction(selectedToneState.value))
-                appendLine("[전문 코치 응답 구조 (필수)]")
-                appendLine("1) 첫 문장에 핵심 결론(GO/조절/휴식/유지)을 단정적으로 말하세요.")
-                appendLine("2) 반드시 제공된 실제 데이터(CTL/ATL/TSB/HRV/수면/파워/심박/밸런스/실시간 추세 중 최소 2개)를 근거로 인용하세요.")
-                appendLine("3) 마지막에 지금 당장 실행할 행동 1가지만 간결하게 지시하세요.")
-                appendLine("- 절대 '팀카 무전 끝', '무전 끝', '이상입니다', '오버' 같은 종료 인사를 붙이지 마세요.")
-                appendLine("- 질문 유형: [$intentTag] / 말투: [${selectedToneState.value}]")
+            val systemPrompt = if (isCycling) {
+                buildString {
+                    appendLine(tonePersonaInstruction(selectedToneState.value))
+                    appendLine("당신은 경험 많은 실전 사이클링 코치 '꿀비스'입니다. 기계적인 템플릿이나 매번 똑같은 수치 읊기를 피하고, 실제 코치가 대화하듯 자연스럽게 답하세요.")
+                    appendLine("- 필요한 경우에만 관련 데이터(CTL/TSB/HRV/파워/심박/추세)를 자연스럽게 녹여 쓰세요. 모든 수치를 강제 인용하지 마세요.")
+                    appendLine("- 답변 길이는 상황에 맞추세요(짧은 무전은 간결하게, 전략/원인 질문은 충분히).")
+                    appendLine("- 절대 '팀카 무전 끝', '무전 끝', '이상입니다', '오버' 같은 종료 인사를 붙이지 마세요.")
+                    if (antiRepeatHint.isNotBlank()) appendLine(antiRepeatHint)
+                    appendLine("- 질문 유형: [$intentTag] / 말투: [${selectedToneState.value}]")
+                }
+            } else {
+                buildString {
+                    appendLine(tonePersonaInstruction(selectedToneState.value))
+                    appendLine("지금 질문은 자전거 훈련·생리 데이터가 아닌 일반 상황/일상 질문입니다.")
+                    appendLine("- 파워, 심박, 케이던스, FTP, CTL, ATL, TSB, HRV, 수면부채 등 라이딩 지표를 억지로 끌어오지 마세요.")
+                    appendLine("- 일반 비서/대화 상대처럼 질문 자체에만 정확하고 자연스럽게 답하세요.")
+                    if (antiRepeatHint.isNotBlank()) appendLine(antiRepeatHint)
+                }
             }
 
-            val fullContextPrompt = buildString {
-                appendLine(reportContextState.value.toAiPromptBlock())
-                appendLine(buildCurrentRideSnapshot())
-                if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
-                if (dailyChatText.isNotBlank()) appendLine("[오늘 일상 대화 기록]\n$dailyChatText")
-                if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
+            val fullContextPrompt = if (isCycling) {
+                val activeCumulative = buildActiveRideCumulativeBlock()
+                buildString {
+                    appendLine(reportContextState.value.toAiPromptBlock())
+                    appendLine(buildCurrentRideSnapshot())
+                    if (activeCumulative.isNotBlank()) {
+                        appendLine(activeCumulative)
+                    }
+                    if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
+                    if (dailyChatText.isNotBlank()) appendLine("[오늘 일상 대화 기록]\n$dailyChatText")
+                    if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
+                }
+            } else {
+                buildString {
+                    if (dailyChatText.isNotBlank()) appendLine("[오늘 나눈 대화 맥락]\n$dailyChatText")
+                    if (shortTermText.isNotBlank()) appendLine("[최근 일반 대화 흐름] $shortTermText")
+                }
             }
 
-            val (modelLabel, targetModels) = resolveTargetModels(eventType, detail)
+            val (modelLabel, targetModels) = resolveTargetModels(effectiveEventType, detail)
 
             val reply = engine.askCoach(
-                eventType = eventType,
-                detail = "[$intentTag] $detail",
+                eventType = effectiveEventType,
+                detail = if (isCycling) "[$intentTag] $detail" else detail,
                 reportSummary = fullContextPrompt,
-                power = powerState.intValue,
-                hr = hrState.intValue,
-                cadence = cadenceState.intValue,
+                power = if (isCycling) powerState.intValue else 0,
+                hr = if (isCycling) hrState.intValue else 0,
+                cadence = if (isCycling) cadenceState.intValue else 0,
                 systemPrompt = systemPrompt,
                 temperature = toneTemperature(selectedToneState.value),
                 preferredModels = targetModels
@@ -1032,7 +1173,8 @@ class MainActivity : ComponentActivity() {
                 addLog("API오류", reply, Color(0xFFFB7185))
                 return@launch
             }
-            sessionMemory.add("A: $reply")
+            sessionMemory.add(if (isCycling) "A: $reply" else "A_GEN: $reply")
+            if (sessionMemory.size > 16) sessionMemory.removeAt(0)
             // AI 답변도 일상 대화 파일에 즉시 저장
             appendDailyChatLog("AI", reply)
             addLog("꿀비스·$modelLabel", reply, Color(0xFFFBBF24))
@@ -2212,7 +2354,7 @@ class MainActivity : ComponentActivity() {
                                         delay(800)
                                         if (!isListeningState.value) return@launch
                                         var gotResult = false
-                                        voiceManager.startListening { spoken ->
+                                        voiceManager.startListening { spoken: String ->
                                             if (gotResult) return@startListening
                                             gotResult = true
                                             isListeningState.value = false
