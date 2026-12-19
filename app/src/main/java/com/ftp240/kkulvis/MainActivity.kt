@@ -303,26 +303,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun getFileNameFromUri(uri: Uri): String {
-        var name = "불러온_코스.gpx"
-        try {
-            contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0) name = cursor.getString(idx) ?: name
-                }
-            }
-        } catch (_: Exception) {}
-        return name
+    // 휴대폰 저장소에서 .zwo 워크아웃 파일 직접 선택 및 파싱 런처
+    private val zwoPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            loadZwoFromUri(uri)
+        }
     }
 
-    private fun loadGpxFromUri(uri: Uri) {
+    private fun loadZwoFromUri(uri: Uri) {
         lifecycleScope.launch {
             val fileName = getFileNameFromUri(uri)
-            val parsedCourse = withContext(Dispatchers.IO) {
+            val parsedPlan = withContext(Dispatchers.IO) {
                 try {
-                    val pts = mutableListOf<GeoPoint>()
-                    var trackName: String? = null
+                    val steps = mutableListOf<WorkoutStep>()
+                    var workoutName: String? = null
                     contentResolver.openInputStream(uri)?.use { input ->
                         val parser = Xml.newPullParser()
                         parser.setInput(input, "UTF-8")
@@ -332,60 +328,66 @@ class MainActivity : ComponentActivity() {
                             when (eventType) {
                                 XmlPullParser.START_TAG -> {
                                     when (parser.name.lowercase(Locale.US)) {
-                                        "trkpt", "rtept" -> {
-                                            val lat = parser.getAttributeValue(null, "lat")?.toDoubleOrNull()
-                                            val lon = parser.getAttributeValue(null, "lon")?.toDoubleOrNull()
-                                            if (lat != null && lon != null) {
-                                                pts.add(GeoPoint(lat, lon))
+                                        "name" -> inNameTag = true
+                                        "warmup", "cooldown" -> {
+                                            val dur = parser.getAttributeValue(null, "Duration")?.toIntOrNull() ?: 600
+                                            val pLow = parser.getAttributeValue(null, "PowerLow")?.toDoubleOrNull() ?: 0.5
+                                            val pHigh = parser.getAttributeValue(null, "PowerHigh")?.toDoubleOrNull() ?: 0.65
+                                            val avgP = ((pLow + pHigh) / 2.0 * 197.0).toInt()
+                                            val label = if (parser.name.equals("Warmup", true)) "웜업" else "쿨다운"
+                                            steps.add(WorkoutStep(label, dur, avgP, 88))
+                                        }
+                                        "steadystate" -> {
+                                            val dur = parser.getAttributeValue(null, "Duration")?.toIntOrNull() ?: 300
+                                            val pwr = parser.getAttributeValue(null, "Power")?.toDoubleOrNull() ?: 0.75
+                                            val cad = parser.getAttributeValue(null, "Cadence")?.toIntOrNull() ?: 88
+                                            steps.add(WorkoutStep("지속 구간", dur, (pwr * 197.0).toInt(), cad))
+                                        }
+                                        "intervalst" -> {
+                                            val repeat = parser.getAttributeValue(null, "Repeat")?.toIntOrNull() ?: 1
+                                            val onDur = parser.getAttributeValue(null, "OnDuration")?.toIntOrNull() ?: 60
+                                            val offDur = parser.getAttributeValue(null, "OffDuration")?.toIntOrNull() ?: 60
+                                            val onPwr = parser.getAttributeValue(null, "OnPower")?.toDoubleOrNull() ?: 1.05
+                                            val offPwr = parser.getAttributeValue(null, "OffPower")?.toDoubleOrNull() ?: 0.55
+                                            val cad = parser.getAttributeValue(null, "Cadence")?.toIntOrNull() ?: 92
+                                            for (r in 1..repeat) {
+                                                steps.add(WorkoutStep("인터벌 온 ($r/$repeat)", onDur, (onPwr * 197.0).toInt(), cad))
+                                                steps.add(WorkoutStep("인터벌 회복 ($r/$repeat)", offDur, (offPwr * 197.0).toInt(), 85))
                                             }
                                         }
-                                        "name" -> inNameTag = true
                                     }
                                 }
                                 XmlPullParser.TEXT -> {
-                                    if (inNameTag && trackName == null) {
+                                    if (inNameTag && workoutName == null) {
                                         val txt = parser.text?.trim()
-                                        if (!txt.isNullOrBlank()) trackName = txt
+                                        if (!txt.isNullOrBlank()) workoutName = txt
                                     }
                                 }
                                 XmlPullParser.END_TAG -> {
-                                    if (parser.name.equals("name", ignoreCase = true)) {
-                                        inNameTag = false
-                                    }
+                                    if (parser.name.equals("name", ignoreCase = true)) inNameTag = false
                                 }
                             }
                             eventType = parser.next()
                         }
                     }
-                    if (pts.isEmpty()) return@withContext null
-
-                    // 지도 성능 보호를 위해 포인트가 너무 많으면 최대 500개 수준으로 균등 샘플링
-                    val step = if (pts.size > 500) (pts.size / 500).coerceAtLeast(1) else 1
-                    val sampled = pts.filterIndexed { index, _ -> index % step == 0 || index == pts.lastIndex }
-
-                    OutdoorCourse(
-                        id = "gpx_${System.currentTimeMillis()}",
-                        name = "📂 ${trackName ?: fileName.removeSuffix(".gpx")}",
-                        summary = "GPX 직접 로드 (원본 ${pts.size}포인트)",
-                        points = sampled
+                    if (steps.isEmpty()) return@withContext null
+                    val totalMin = steps.sumOf { it.durationSec } / 60
+                    WorkoutPlan(
+                        id = "zwo_${System.currentTimeMillis()}",
+                        name = "📂 ${workoutName ?: fileName.removeSuffix(".zwo")} (${totalMin}분)",
+                        isFreeRide = false,
+                        steps = steps
                     )
                 } catch (_: Exception) {
                     null
                 }
             }
 
-            if (parsedCourse != null) {
-                activeOutdoorCourseState.value = parsedCourse
-                addLog("GPX", "코스 로드 완료: ${parsedCourse.name} (${parsedCourse.points.size}pt)", Color(0xFF34D399))
-                osmdroidMapViewRef?.let { mv ->
-                    if (parsedCourse.points.isNotEmpty()) {
-                        mv.controller.animateTo(parsedCourse.points.first())
-                        mv.controller.setZoom(12.0)
-                    }
-                    mv.invalidate()
-                }
+            if (parsedPlan != null) {
+                syncedReportWorkoutState.value = parsedPlan
+                addLog("ZWO", "워크아웃 로드 완료: ${parsedPlan.name} (${parsedPlan.steps.size}단계)", Color(0xFF34D399))
             } else {
-                addLog("GPX", "GPX 파일을 읽지 못했습니다. 트랙 포인트(<trkpt>)가 포함된 파일인지 확인하세요.", Color(0xFFFB7185))
+                addLog("ZWO", ".zwo 파일을 읽지 못했습니다. 유효한 Zwift 워크아웃 파일인지 확인하세요.", Color(0xFFFB7185))
             }
         }
     }
@@ -1491,171 +1493,285 @@ class MainActivity : ComponentActivity() {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color(0xFF0F1420))
-                            .border(1.dp, Color(0xFF334155), RoundedCornerShape(16.dp))
+                            .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(16.dp))
                             .padding(12.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("📅 오늘의 주기화 워크아웃", color = Color(0xFF7DD3FC), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                            Box {
+                        // 헤더: 오늘의 보고서 연동 워크아웃 + .zwo 열기 버튼
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "📅 오늘의 보고서 연동 워크아웃",
+                                color = Color(0xFF38BDF8),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF161D2E))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(10.dp))
+                                    .clickable { zwoPickerLauncher.launch(arrayOf("*/*")) }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text("📂", fontSize = 11.sp)
+                                Text(".zwo 열기", color = Color(0xFFE2E8F0), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+
+                        // 전체 너비 드롭다운 셀렉터 (스크린샷 1·2 형태)
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            val displayTitle = when {
+                                activeWorkout.isFreeRide -> "실내 프리라이딩 (자유 주행)"
+                                activeWorkout.id.startsWith("bp_") || activeWorkout.id.startsWith("sched_") ->
+                                    "★ [오늘 KST] ${activeWorkout.name.removePrefix("📄 ").trim()}"
+                                else -> "★ ${activeWorkout.name}"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF070B14))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(12.dp))
+                                    .clickable { showWorkoutMenu = true }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    "목록 변경 ▾",
-                                    color = Color(0xFFFBBF24), fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0xFFF59E0B).copy(alpha = 0.15f))
-                                        .border(1.dp, Color(0xFFFBBF24).copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                        .clickable { showWorkoutMenu = true }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    displayTitle,
+                                    color = if (activeWorkout.isFreeRide) Color(0xFFE2E8F0) else Color(0xFFFDE047),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                DropdownMenu(
-                                    expanded = showWorkoutMenu,
-                                    onDismissRequest = { showWorkoutMenu = false },
-                                    modifier = Modifier.background(Color(0xFF0F172A))
-                                ) {
-                                    // 동기화된 보고서 주간 훈련 일정을 목록 변경 드롭다운 안에 날짜별로 표시
-                                    if (syncedScheduleItems.isNotEmpty()) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    "🗓️ 보고서 훈련 일정 (${rc.date} 기준)",
-                                                    color = Color(0xFFFBBF24),
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.ExtraBold
-                                                )
-                                            },
-                                            onClick = {},
-                                            enabled = false
-                                        )
-                                        syncedScheduleItems.forEach { item ->
-                                            val rowColor = when {
-                                                item.isToday -> Color(0xFF38BDF8)
-                                                item.isDone -> Color(0xFF34D399)
-                                                else -> Color(0xFFCBD5E1)
-                                            }
-                                            val badge = when {
-                                                item.isToday -> " [오늘]"
-                                                item.isDone -> " [완료]"
-                                                else -> ""
-                                            }
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Column {
-                                                        Text(
-                                                            "${item.dayHeader}$badge ${if (item.tssText.isNotBlank()) "· ${item.tssText}" else ""}",
-                                                            color = rowColor,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.ExtraBold
-                                                        )
-                                                        Text(
-                                                            item.title,
-                                                            color = Color.White,
-                                                            fontSize = 11.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                    }
-                                                },
-                                                onClick = {
-                                                    if (item.workoutPlan != null) {
-                                                        syncedReportWorkoutState.value = item.workoutPlan
-                                                        selectedWorkoutIdx = 0
-                                                        currentStepIdx = 0
-                                                        effectiveStepSec = 0
-                                                        showWorkoutMenu = false
-                                                        addLog("워크아웃", "일정 스왑 실행: ${item.dayHeader} - ${item.title} (${item.workoutPlan.steps.size}단계)", rowColor)
-                                                    } else {
-                                                        showWorkoutMenu = false
-                                                        addLog("워크아웃", "${item.dayHeader}: 연결된 워크아웃 파일(.zwo)이 없는 일정입니다.", Color(0xFFFBBF24))
-                                                    }
-                                                }
-                                            )
+                                Text("⌄", color = Color(0xFFCBD5E1), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            DropdownMenu(
+                                expanded = showWorkoutMenu,
+                                onDismissRequest = { showWorkoutMenu = false },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.9f)
+                                    .background(Color(0xFF070B14))
+                                    .border(1.dp, Color(0xFF334155), RoundedCornerShape(6.dp))
+                            ) {
+                                // 동기화된 보고서 주간 일정 ([오늘 KST], [월]~[일])
+                                if (syncedScheduleItems.isNotEmpty()) {
+                                    syncedScheduleItems.forEach { item ->
+                                        val labelText = if (item.isToday) {
+                                            "★ [오늘 KST] [${item.dayHeader.take(1)}] ${item.title}"
+                                        } else {
+                                            "[${item.dayHeader.take(1)}] ${item.title}"
                                         }
-                                        HorizontalDivider(color = Color(0xFF334155))
-                                    }
-                                    workouts.forEachIndexed { idx, plan ->
+                                        val isCurrent = activeWorkout.name.contains(item.title.take(10))
+                                        val summaryText = if (item.workoutPlan != null) {
+                                            val totalMin = item.workoutPlan.steps.sumOf { it.durationSec } / 60
+                                            val stepCount = item.workoutPlan.steps.size
+                                            val tssPart = item.tssText.ifBlank { "" }
+                                            listOfNotNull(
+                                                "${totalMin}분",
+                                                tssPart.takeIf { it.isNotBlank() },
+                                                "${stepCount}단계"
+                                            ).joinToString(" · ")
+                                        } else {
+                                            item.tssText.ifBlank { "휴식 / 연결된 블록 없음" }
+                                        }
                                         DropdownMenuItem(
                                             text = {
-                                                Text(
-                                                    plan.name,
-                                                    color = if (idx == selectedWorkoutIdx) Color(0xFF38BDF8) else Color.White,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (idx == selectedWorkoutIdx) FontWeight.Black else FontWeight.Normal
-                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        labelText,
+                                                        color = if (item.isToday) Color(0xFFFDE047) else Color(0xFFE2E8F0),
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (item.isToday || isCurrent) FontWeight.ExtraBold else FontWeight.Medium,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        summaryText,
+                                                        color = if (item.workoutPlan != null) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                                        fontSize = 10.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                             },
+                                            modifier = if (isCurrent) Modifier.background(Color(0xFF334155).copy(alpha = 0.65f)) else Modifier,
                                             onClick = {
-                                                selectedWorkoutIdx = idx
-                                                currentStepIdx = 0
-                                                effectiveStepSec = 0
-                                                showWorkoutMenu = false
-                                                addLog("워크아웃", "선택: ${plan.name}", Color(0xFF38BDF8))
+                                                if (item.workoutPlan != null) {
+                                                    syncedReportWorkoutState.value = item.workoutPlan
+                                                    selectedWorkoutIdx = 0
+                                                    currentStepIdx = 0
+                                                    effectiveStepSec = 0
+                                                    showWorkoutMenu = false
+                                                    addLog("워크아웃", "일정 스왑: ${item.dayHeader} - ${item.title}", Color(0xFF38BDF8))
+                                                } else {
+                                                    showWorkoutMenu = false
+                                                    addLog("워크아웃", "${item.dayHeader}: 연결된 워크아웃 블록이 없습니다.", Color(0xFFFBBF24))
+                                                }
                                             }
                                         )
                                     }
+                                    HorizontalDivider(color = Color(0xFF1E293B))
+                                }
+
+                                // 프리셋 및 실내 프리라이딩 (자유 주행)
+                                workouts.forEachIndexed { idx, plan ->
+                                    val isCurrent = idx == selectedWorkoutIdx
+                                    val menuLabel = if (plan.isFreeRide) "실내 프리라이딩 (자유 주행)" else plan.name
+                                    val subLabel = if (plan.isFreeRide) {
+                                        "목표 파워/시간 없음 · 자유 주행 모드"
+                                    } else {
+                                        val totalMin = plan.steps.sumOf { it.durationSec } / 60
+                                        "${totalMin}분 · ${plan.steps.size}단계 구성"
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    menuLabel,
+                                                    color = if (isCurrent) Color(0xFF38BDF8) else Color(0xFFE2E8F0),
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    subLabel,
+                                                    color = Color(0xFF94A3B8),
+                                                    fontSize = 10.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        },
+                                        modifier = if (isCurrent) Modifier.background(Color(0xFF334155).copy(alpha = 0.65f)) else Modifier,
+                                        onClick = {
+                                            selectedWorkoutIdx = idx
+                                            currentStepIdx = 0
+                                            effectiveStepSec = 0
+                                            showWorkoutMenu = false
+                                            addLog("워크아웃", "선택: $menuLabel", Color(0xFF38BDF8))
+                                        }
+                                    )
                                 }
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        val todayItem = syncedScheduleItems.firstOrNull { it.isToday }
-                        if (todayItem != null) {
-                            Text(
-                                "오늘 할 것 (${todayItem.dayHeader}): ${todayItem.title}",
-                                color = Color(0xFF34D399),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(2.dp))
-                        }
-                        Text(activeWorkout.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
 
-                        // 복구된 실내 워크아웃 단계 진행도 바 & 이전 / +15초 / 다음 / 시작 / 정지 / 종료 버튼
+                        // 내부 다크 진행도 박스 (스크린샷 1 형태)
                         if (!activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
                             val safeIdx = currentStepIdx.coerceIn(0, activeWorkout.steps.lastIndex)
                             val curStep = activeWorkout.steps[safeIdx]
                             val remainSec = (curStep.durationSec - effectiveStepSec).coerceAtLeast(0)
                             val progress = (effectiveStepSec.toFloat() / curStep.durationSec.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            Spacer(Modifier.height(6.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("[${safeIdx + 1}/${activeWorkout.steps.size}] ${curStep.name}", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                Text("목표 ${curStep.targetWatts}W · 남은 ${formatSec(remainSec)}", color = Color(0xFF7DD3FC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)),
-                                color = Color(0xFF38BDF8),
-                                trackColor = Color(0xFF1E293B)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (currentStepIdx > 0) {
-                                            currentStepIdx -= 1
-                                            effectiveStepSec = 0
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) { Text("◀ 이전", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
-                                OutlinedButton(
-                                    onClick = {
-                                        effectiveStepSec = (effectiveStepSec + 15).coerceAtMost(curStep.durationSec)
-                                    },
-                                    modifier = Modifier.weight(1f).height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) { Text("+15초", fontSize = 11.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold) }
-                                OutlinedButton(
-                                    onClick = {
-                                        if (currentStepIdx < activeWorkout.steps.lastIndex) {
-                                            currentStepIdx += 1
-                                            effectiveStepSec = 0
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f).height(38.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp)
-                                ) { Text("다음 ▶", fontSize = 11.sp, color = Color.White, fontWeight = FontWeight.Bold) }
+                            val progressPct = (progress * 100).toInt()
+
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF0A0F1A))
+                                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(12.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "[${safeIdx + 1}/${activeWorkout.steps.size}] ${safeIdx + 1}단계 ${curStep.name}",
+                                        color = Color(0xFF4ADE80),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        "목표 ${curStep.targetWatts}W",
+                                        color = Color(0xFF38BDF8),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("달성 진행도 (${progressPct}%)", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                    Text("남은 시간 ${formatSec(remainSec)}", color = Color(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(50)),
+                                    color = Color(0xFF38BDF8),
+                                    trackColor = Color(0xFF1E293B)
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF162032))
+                                            .border(1.dp, Color(0xFF283548), RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (currentStepIdx > 0) {
+                                                    currentStepIdx -= 1
+                                                    effectiveStepSec = 0
+                                                }
+                                            }
+                                            .padding(vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("◀ 이전 블록", fontSize = 11.sp, color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF162032))
+                                            .border(1.dp, Color(0xFF283548), RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                effectiveStepSec = (effectiveStepSec + 15).coerceAtMost(curStep.durationSec)
+                                            }
+                                            .padding(vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("+15초 싱크", fontSize = 11.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0xFF162032))
+                                            .border(1.dp, Color(0xFF283548), RoundedCornerShape(10.dp))
+                                            .clickable {
+                                                if (currentStepIdx < activeWorkout.steps.lastIndex) {
+                                                    currentStepIdx += 1
+                                                    effectiveStepSec = 0
+                                                }
+                                            }
+                                            .padding(vertical = 9.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("다음 블록 ▶", fontSize = 11.sp, color = Color(0xFFE2E8F0), fontWeight = FontWeight.Bold)
+                                    }
+                                }
                             }
                         }
 
