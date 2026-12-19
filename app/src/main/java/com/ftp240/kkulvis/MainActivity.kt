@@ -716,27 +716,8 @@ class MainActivity : ComponentActivity() {
         if (!handsFreeState.value) return
         acquireCpuWakeLock()
         handsFreeStageState.value = "WAKE"
-        handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
-            delay(800)
-            while (handsFreeState.value) {
-                handsFreeStageState.value = "WAKE"
-                var gotCallback = false
-                var spokenText = ""
-                voiceManager.startListening { spoken ->
-                    if (!gotCallback) {
-                        spokenText = spoken
-                        gotCallback = true
-                    }
-                }
-                // 콜백이 안 와도 영원히 멈추지 않도록 최대 8초 감시
-                var waitedMs = 0
-                while (!gotCallback && waitedMs < 8000 && handsFreeState.value) {
-                    delay(200)
-                    waitedMs += 200
-                }
-                if (!handsFreeState.value) break
 
-                val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
+        val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
         // 사용자가 쉼표(,)로 여러 호출어를 등록할 수 있도록 분리하고, 오인식 유사 발음까지 폭넓게 매칭
         val userWakeTokens = customWake.split(",", " ")
             .map { it.trim() }
