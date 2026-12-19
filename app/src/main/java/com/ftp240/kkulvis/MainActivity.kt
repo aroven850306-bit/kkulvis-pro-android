@@ -1076,9 +1076,17 @@ class MainActivity : ComponentActivity() {
     @Composable
     fun KkulvisNativeApp() {
         val reportWorkout by syncedReportWorkoutState
-        val workouts = remember(reportWorkout) {
+        val workouts: List<WorkoutPlan> = remember(reportWorkout) {
             val defaults = buildWorkouts()
-            if (reportWorkout != null) listOf(reportWorkout!!) + defaults else defaults
+            val rw = reportWorkout
+            if (rw != null) {
+                buildList {
+                    add(rw)
+                    addAll(defaults)
+                }
+            } else {
+                defaults
+            }
         }
         val outdoorCourses = remember { buildOutdoorCourses() }
         var showCourseMenu by remember { mutableStateOf(false) }
