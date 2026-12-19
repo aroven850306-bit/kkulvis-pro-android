@@ -23,6 +23,27 @@ class VoiceCoachManager(private val context: Context) {
     // 설정에 저장된 호출어 목록 (MainActivity에서 갱신). 비슷한 발음은 WakeWordMatcher가 자동 인식
     var wakeWords: List<String> = listOf("꿀비스")
 
+    // 마지막 인식 오류 코드 (0 = 정상). MainActivity가 백그라운드 마이크 차단 여부를 판단할 때 사용
+    @Volatile var lastErrorCode: Int = 0
+        private set
+
+    // 휴대폰 자체(온디바이스) 음성 인식 사용 여부.
+    // 구글 앱 인식기는 화면이 꺼지면 막히는 기기가 많아, 가능하면 휴대폰 내장 인식기를 먼저 씀.
+    // 한국어 모델이 없거나 오류가 나면 자동으로 일반 인식기로 전환.
+    private var preferOnDevice = true
+
+    private fun createRecognizer(): SpeechRecognizer {
+        if (preferOnDevice && android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                    return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                }
+            } catch (_: Exception) {}
+            preferOnDevice = false
+        }
+        return SpeechRecognizer.createSpeechRecognizer(context)
+    }
+
     private val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
         .setAudioAttributes(
             AudioAttributes.Builder()
@@ -89,6 +110,7 @@ class VoiceCoachManager(private val context: Context) {
         enableBluetoothMicIfAvailable()
 
         var delivered = false
+        val usingOnDevice = preferOnDevice && android.os.Build.VERSION.SDK_INT >= 31
         fun emitOnce(text: String) {
             if (delivered) return
             delivered = true
@@ -96,10 +118,11 @@ class VoiceCoachManager(private val context: Context) {
             onResult(text)
         }
 
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
+        speechRecognizer = createRecognizer().apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull() ?: ""
+                    lastErrorCode = 0
                     emitOnce(text)
                 }
                 override fun onReadyForSpeech(params: Bundle?) {}
@@ -108,6 +131,10 @@ class VoiceCoachManager(private val context: Context) {
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {}
                 override fun onError(error: Int) {
+                    lastErrorCode = error
+                    // 온디바이스 인식기에서 언어 미지원/서버·클라이언트 오류가 나면 다음부터 일반 인식기로 전환
+                    // 12 = LANGUAGE_NOT_SUPPORTED, 13 = LANGUAGE_UNAVAILABLE, 5 = CLIENT, 11 = SERVER_DISCONNECTED
+                    if (usingOnDevice && error in listOf(5, 11, 12, 13)) preferOnDevice = false
                     // 에러 발생 시에도 빈 문자열을 반환해 호출부 루프가 멈추지 않도록 함
                     emitOnce("")
                 }
@@ -141,6 +168,8 @@ class VoiceCoachManager(private val context: Context) {
         try {
             speechRecognizer?.startListening(intent)
         } catch (_: Exception) {
+            if (usingOnDevice) preferOnDevice = false
+            lastErrorCode = -1
             emitOnce("")
         }
     }
