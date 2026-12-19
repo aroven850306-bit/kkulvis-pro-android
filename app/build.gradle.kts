@@ -54,4 +54,7 @@ dependencies {
     // 네트워크 (Gemini API & GitHub JSON 동기화)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    // 야외 네이티브 지도 (osmdroid)
+    implementation("org.osmdroid:osmdroid-android:6.1.18")
 }
