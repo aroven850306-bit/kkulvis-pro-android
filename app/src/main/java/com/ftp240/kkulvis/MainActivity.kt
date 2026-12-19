@@ -737,14 +737,44 @@ class MainActivity : ComponentActivity() {
                 if (!handsFreeState.value) break
 
                 val customWake = wakeWordState.value.trim().ifBlank { "꿀비스" }
-                val wakeRegex = Regex("${Regex.escape(customWake)}|꿀비스|꿀비|꿀비야|코치야|코치님|코치")
+        // 사용자가 쉼표(,)로 여러 호출어를 등록할 수 있도록 분리하고, 오인식 유사 발음까지 폭넓게 매칭
+        val userWakeTokens = customWake.split(",", " ")
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val builtInWakeTokens = listOf(
+            "꿀비스", "꿀비", "꿀비야", "꿀비님", "꿀피", "굴비", "꿀빛", "꿀미",
+            "코치", "코치야", "코치님", "헤이꿀비", "야꿀비", "야 꿀비"
+        )
+        val allWakeTokens = (userWakeTokens + builtInWakeTokens).distinct()
+        val wakeRegex = Regex(allWakeTokens.joinToString("|") { Regex.escape(it) })
+
+        handsFreeJob = lifecycleScope.launch(Dispatchers.Main) {
+            delay(400)
+            while (handsFreeState.value) {
+                handsFreeStageState.value = "WAKE"
+                var gotCallback = false
+                var spokenText = ""
+                voiceManager.startListening { spoken ->
+                    if (!gotCallback) {
+                        spokenText = spoken
+                        gotCallback = true
+                    }
+                }
+                // 콜백이 안 와도 영원히 멈추지 않도록 최대 7초 감시
+                var waitedMs = 0
+                while (!gotCallback && waitedMs < 7000 && handsFreeState.value) {
+                    delay(150)
+                    waitedMs += 150
+                }
+                if (!handsFreeState.value) break
+
                 if (gotCallback && spokenText.isNotBlank() && wakeRegex.containsMatchIn(spokenText)) {
                     handsFreeStageState.value = "COMMAND"
                     addLog("호출감지", "\"$spokenText\" → 질문 대기", Color(0xFFFBBF24))
                     stopVoiceSafe()
                     voiceManager.speak("예! 후니훈.")
-                    // TTS 발화가 완전히 끝날 수 있도록 여유 있게 대기
-                    delay(2000)
+                    // TTS 발화 직후 바로 질문할 수 있도록 대기 시간 최적화
+                    delay(1400)
                     if (!handsFreeState.value) break
 
                     var gotCmd = false
@@ -756,9 +786,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     var cmdWait = 0
-                    while (!gotCmd && cmdWait < 10000 && handsFreeState.value) {
-                        delay(200)
-                        cmdWait += 200
+                    while (!gotCmd && cmdWait < 9000 && handsFreeState.value) {
+                        delay(150)
+                        cmdWait += 150
                     }
                     handsFreeStageState.value = "WAKE"
                     val cleaned = cmdText.replace(wakeRegex, "").trim()
@@ -766,16 +796,15 @@ class MainActivity : ComponentActivity() {
                         val uType = classifyUtteranceType(cleaned)
                         addLog("핸즈프리[$uType]", cleaned, Color(0xFFE2E8F0))
                         askGemini("RIDER_VOICE_QUESTION", "[$uType] $cleaned")
-                        // AI 답변 생성 및 TTS 발화 시간 확보
-                        delay(6000)
+                        delay(5000)
                     } else {
                         addLog("핸즈프리", "인식된 질문이 없어 대기 모드로 돌아갑니다.", Color(0xFF94A3B8))
-                        delay(1200)
+                        delay(600)
                     }
                 } else {
                     stopVoiceSafe()
-                    // 안드로이드 SpeechRecognizer 내부 상태 정리를 위한 충분한 휴지 시간
-                    delay(1200)
+                    // 재청취 간격을 줄여 호출 놓침 최소화
+                    delay(350)
                 }
             }
         }
@@ -917,7 +946,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 if (stepList.isNotEmpty()) {
                                     val woTitle = todayWo.optString("name", "오늘의 보고서 워크아웃")
-                                    parsedWorkoutPlan = WorkoutPlan("report_today", "📄 [보고서 연동] $woTitle", false, stepList)
+                                    parsedWorkoutPlan = WorkoutPlan("report_today", "📄 [$jsonDate 보고서] $woTitle", false, stepList)
                                 }
                             }
                         } catch (_: Exception) {}
@@ -929,7 +958,7 @@ class MainActivity : ComponentActivity() {
                         if (!todayWoMatch.isNullOrBlank()) {
                             parsedWorkoutPlan = WorkoutPlan(
                                 id = "report_html_today",
-                                name = "📄 [보고서 연동] $todayWoMatch",
+                                name = "📄 [$jsonDate 보고서] $todayWoMatch",
                                 isFreeRide = false,
                                 steps = listOf(
                                     WorkoutStep("1단계 워밍업", 600, 120, 88),
@@ -1656,6 +1685,16 @@ class MainActivity : ComponentActivity() {
 
                                         val locOverlay = MyLocationNewOverlay(GpsMyLocationProvider(ctx), this).apply {
                                             enableMyLocation()
+                                            // 기본 열림 및 라이딩 중 내 위치가 항상 지도 중앙에 오도록 자동 추적 활성화
+                                            enableFollowLocation()
+                                            runOnFirstFix {
+                                                post {
+                                                    myLocation?.let { loc ->
+                                                        controller.animateTo(loc)
+                                                        controller.setZoom(15.5)
+                                                    }
+                                                }
+                                            }
                                         }
                                         myLocationOverlayRef = locOverlay
                                         overlays.add(locOverlay)
@@ -1689,9 +1728,7 @@ class MainActivity : ComponentActivity() {
                                     mapView.invalidate()
                                 },
                                 modifier = Modifier.fillMaxSize()
-                            )
-
-                            // 우측 하단 '내 위치' 원터치 버튼
+                            // 우측 하단 '내 위치' 원터치 버튼 (중앙 고정 재활성화 포함)
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -1700,15 +1737,17 @@ class MainActivity : ComponentActivity() {
                                     .background(Color(0xFF0F172A).copy(alpha = 0.9f))
                                     .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
                                     .clickable {
-                                        val myLoc = myLocationOverlayRef?.myLocation
+                                        val overlay = myLocationOverlayRef
+                                        overlay?.enableFollowLocation()
+                                        val myLoc = overlay?.myLocation
                                         val mv = osmdroidMapViewRef
                                         if (myLoc != null && mv != null) {
                                             mv.controller.animateTo(myLoc)
                                             mv.controller.setZoom(16.0)
-                                            addLog("GPS", "현재 내 위치로 지도 이동 완료", Color(0xFF34D399))
+                                            addLog("GPS", "내 위치 중앙 고정 활성화", Color(0xFF34D399))
                                         } else {
                                             mv?.controller?.animateTo(GeoPoint(35.228, 128.508))
-                                            addLog("GPS", "GPS 수신 대기 중입니다. 잠시 후 다시 눌러주세요.", Color(0xFFFBBF24))
+                                            addLog("GPS", "GPS 수신 대기 중입니다. 수신 즉시 중앙으로 이동합니다.", Color(0xFFFBBF24))
                                         }
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -1963,8 +2002,8 @@ class MainActivity : ComponentActivity() {
                             OutlinedTextField(
                                 value = wakeWordInput,
                                 onValueChange = { wakeWordInput = it },
-                                label = { Text("핸즈프리 호출어", fontSize = 10.sp) },
-                                placeholder = { Text("꿀비스", fontSize = 11.sp) },
+                                label = { Text("핸즈프리 호출어 (쉼표로 여러 개)", fontSize = 10.sp) },
+                                placeholder = { Text("예: 꿀비스, 꿀비, 코치야", fontSize = 11.sp) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f)
                             )
@@ -2137,55 +2176,90 @@ class MainActivity : ComponentActivity() {
                                     .padding(14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("센서가 깨어 있는지(페달 회전/심박 착용) 확인하세요.", color = Color(0xFF94A3B8), fontSize = 11.sp)
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 220.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                items(filteredDevices, key = { it.address }) { scanned ->
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF1E293B))
-                                            .clickable {
-                                                bleManager.stopScan()
-                                                bleManager.connectToDevice(scanned.device)
-                                                when (sType) {
-                                                    "POWER" -> {
-                                                        powerConnectedState.value = true
-                                                        if (assiomaAutoCadenceState.value) cadenceConnectedState.value = true
-                                                        addLog("BLE", "파워 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFF38BDF8))
-                                                    }
-                                                    "CADENCE" -> {
-                                                        cadenceConnectedState.value = true
-                                                        addLog("BLE", "케이던스 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFFFBBF24))
-                                                    }
-                                                    else -> {
-                                                        hrConnectedState.value = true
-                                                        addLog("BLE", "심박 연결 요청: ${scanned.name} (${scanned.address})", Color(0xFFFB7185))
-                                                    }
-                                                }
-                                                activeSensorSearchType = null
-                                            }
-                                            .padding(10.dp)
+        // 개별 라이딩 파일 목록 열람/삭제 팝업 (복구)
+        if (showRideFilesDialog) {
+            AlertDialog(
+                onDismissRequest = {
+                    showRideFilesDialog = false
+                    selectedRideFile = null
+                },
+                containerColor = Color(0xFF0F172A),
+                title = {
+                    Text(
+                        "📁 저장된 라이딩 파일 (${rideFileList.size}개)",
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                },
+                text = {
+                    if (rideFileList.isEmpty()) {
+                        Text(
+                            "저장된 라이딩 파일이 없습니다.",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 12.sp
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(rideFileList, key = { it.fileName }) { record ->
+                                val balR = 100.0 - record.balanceLeft
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF1E293B))
+                                        .clickable { selectedRideFile = record }
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                record.date,
+                                                color = Color(0xFF7DD3FC),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "${record.workout} · ${record.durationMin}분",
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(
+                                            onClick = {
+                                                deleteRideFile(record.fileName)
+                                                if (selectedRideFile?.fileName == record.fileName) {
+                                                    selectedRideFile = null
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(scanned.name, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                Text(scanned.address, color = Color(0xFF94A3B8), fontSize = 10.sp)
-                                            }
-                                            Text("${scanned.rssi} dBm", color = Color(0xFF34D399), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                            Text("삭제", color = Color(0xFFFB7185), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
+                                    Text(
+                                        "평균 ${record.avgPower}W (최대 ${record.maxPower}W) · 심박 ${record.avgHr}bpm · EF ${record.ef}",
+                                        color = Color(0xFFCBD5E1),
+                                        fontSize = 10.sp
+                                    )
+                                    Text(
+                                        "밸런스 ${String.format(Locale.US, "%.1f:%.1f", record.balanceLeft, balR)} · TE ${record.teLeft}% · PS ${record.psLeft}%",
+                                        color = Color(0xFF34D399),
+                                        fontSize = 10.sp
+                                    )
                                 }
                             }
                         }
@@ -2193,45 +2267,10 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        bleManager.stopScan()
-                        activeSensorSearchType = null
+                        showRideFilesDialog = false
+                        selectedRideFile = null
                     }) {
                         Text("닫기", color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-        }
-
-        if (showApiDialog) {
-            var tempKey by remember { mutableStateOf(customApiKeyState.value) }
-            AlertDialog(
-                onDismissRequest = { showApiDialog = false },
-                title = { Text("🔑 Gemini API 키 설정") },
-                text = {
-                    OutlinedTextField(
-                        value = tempKey,
-                        onValueChange = { tempKey = it },
-                        placeholder = { Text("AIzaSy...") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
-                        val cleaned = tempKey.trim()
-                        customApiKeyState.value = cleaned
-                        prefs.edit().putString("gemini_api_key", cleaned).apply()
-                        aiEngine = GeminiCoachEngine(cleaned)
-                        testGeminiApiConnection(cleaned, silent = false)
-                        showApiDialog = false
-                    }) {
-                        Text("저장 & 확인", fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showApiDialog = false }) {
-                        Text("닫기")
                     }
                 }
             )
