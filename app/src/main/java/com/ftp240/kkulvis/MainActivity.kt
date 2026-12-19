@@ -105,7 +105,12 @@ data class RideFileRecord(
     val balanceLeft: Double,
     val teLeft: Double,
     val psLeft: Double,
-    val notes: String
+    val notes: String,
+    val np: Int = 0,
+    val tss: Int = 0,
+    val decoupling: String = "-",
+    val stepsSummary: String = "",
+    val dialogue: List<String> = emptyList()
 )
 
 // 계층 1 & 2: 리포트 풀 파싱(SSOT) + 장기 트렌드 분석 컨텍스트
@@ -206,7 +211,22 @@ class MainActivity : ComponentActivity() {
     private var osmdroidMapViewRef: MapView? = null
     private var myLocationOverlayRef: MyLocationNewOverlay? = null
 
+    // 실시간 라이딩 기록기 + 워크아웃 진행 상태
+    // (화면과 AI 코칭이 같은 값을 보도록 Composable이 아니라 Activity에 보관)
+    private val rideRecorder = RideRecorder(ftp = 197.0)
+    private val currentStepIdxState = mutableIntStateOf(0)
+    private val effectiveStepSecState = mutableIntStateOf(0)
+    private var workoutCompleteAnnounced = false
+    // 사용자가 직접 고른 워크아웃은 GitHub 동기화가 덮어쓰지 않도록 (라이딩 시작·앱 복귀 때 토요일 계획으로 되돌아가던 문제)
+    private var userPickedWorkout = false
+    // 라이딩 중 30초마다 임시 저장 (앱이 꺼져도 기록 복구)
+    private val liveRideFile by lazy { File(filesDir, "ride_live.json") }
+
     private fun resetCurrentRideStats() {
+        elapsedSecState.intValue = 0
+        currentStepIdxState.intValue = 0
+        effectiveStepSecState.intValue = 0
+        workoutCompleteAnnounced = false
         ridePowerSum = 0L
         ridePowerCount = 0
         rideHrSum = 0L
@@ -551,6 +571,7 @@ class MainActivity : ComponentActivity() {
 
             if (parsedPlan != null) {
                 syncedReportWorkoutState.value = parsedPlan
+                userPickedWorkout = true
                 addLog("ZWO", "워크아웃 로드 완료: ${parsedPlan.name} (${parsedPlan.steps.size}단계)", Color(0xFF34D399))
             } else {
                 addLog("ZWO", ".zwo 파일을 읽지 못했습니다. 유효한 Zwift 워크아웃 파일인지 확인하세요.", Color(0xFFFB7185))
@@ -585,6 +606,7 @@ class MainActivity : ComponentActivity() {
         aiBrainModeState.value = prefs.getString("ai_brain_mode", "AUTO") ?: "AUTO"
         wakeWordState.value = (prefs.getString("wake_word", "꿀비스") ?: "꿀비스").ifBlank { "꿀비스" }
 
+        recoverLiveRideIfAny()
         refreshRideFiles()
 
         voiceManager = VoiceCoachManager(this)
@@ -723,7 +745,16 @@ class MainActivity : ComponentActivity() {
                         balanceLeft = o.optDouble("balance_left", 51.5),
                         teLeft = o.optDouble("te_left", 74.0),
                         psLeft = o.optDouble("ps_left", 20.5),
-                        notes = o.optString("notes", "특이사항 없음")
+                        notes = o.optString("notes", "특이사항 없음"),
+                        np = o.optInt("np", 0),
+                        tss = o.optInt("tss", 0),
+                        decoupling = if (o.has("decoupling_pct")) String.format(Locale.US, "%+.1f%%", o.optDouble("decoupling_pct")) else "-",
+                        stepsSummary = o.optString("steps_summary", ""),
+                        dialogue = o.optJSONArray("dialogue")?.let { arr ->
+                            (0 until arr.length()).mapNotNull { i ->
+                                arr.optJSONObject(i)?.let { d -> "${d.optInt("min")}분 ${d.optString("role")}: ${d.optString("text")}" }
+                            }
+                        } ?: emptyList()
                     )
                 )
             } catch (_: Exception) {}
@@ -749,49 +780,57 @@ class MainActivity : ComponentActivity() {
         unifiedGrowthSummaryState.value = "${rc.longTermTrendSummary}\n• $localText"
     }
 
-    // 개별 라이딩 파일(.json)로 저장
-    private fun saveRideToIndividualFile() {
-        val stampFmt = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).apply {
-            timeZone = TimeZone.getTimeZone("Asia/Seoul")
-        }
+    // 라이딩 전체 기록(1분 흐름·구간별 수행·대화 전체 포함)을 JSON으로
+    private fun buildRideJson(): JSONObject {
         val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA).apply {
             timeZone = TimeZone.getTimeZone("Asia/Seoul")
         }
-        val now = Date()
-        val fileName = "ride_${stampFmt.format(now)}.json"
-        val dateStr = dateFmt.format(now)
-        val durMin = elapsedSecState.intValue / 60
-        val avgP = if (ridePowerCount > 0) (ridePowerSum / ridePowerCount).toInt() else powerState.intValue
-        val avgH = if (rideHrCount > 0) (rideHrSum / rideHrCount).toInt() else hrState.intValue
-        val efVal = if (avgP > 0 && avgH > 0) String.format(Locale.US, "%.2f", avgP.toFloat() / avgH) else "-"
+        val startMs = if (rideRecorder.startedAtMs > 0) rideRecorder.startedAtMs else System.currentTimeMillis()
         val avgBal = if (rideDynCount > 0) rideBalSum / rideDynCount else balanceLeftState.doubleValue
         val avgTe = if (rideDynCount > 0) rideTeSum / rideDynCount else torqueEffLeftState.doubleValue
         val avgPs = if (rideDynCount > 0) ridePsSum / rideDynCount else pedalSmoothLeftState.doubleValue
-        val keyDialogue = sessionMemory.takeLast(5).joinToString(" / ").take(260)
+        return rideRecorder.toJson(dateFmt.format(Date(startMs)), avgBal, avgTe, avgPs)
+    }
 
-        val obj = JSONObject().apply {
-            put("date", dateStr)
-            put("workout", activeWorkoutNameForAi)
-            put("duration_min", durMin)
-            put("avg_power", avgP)
-            put("max_power", rideMaxPower)
-            put("avg_hr", avgH)
-            put("max_hr", rideMaxHr)
-            put("ef", efVal)
-            put("balance_left", String.format(Locale.US, "%.1f", avgBal).toDouble())
-            put("te_left", String.format(Locale.US, "%.1f", avgTe).toDouble())
-            put("ps_left", String.format(Locale.US, "%.1f", avgPs).toDouble())
-            put("notes", if (keyDialogue.isBlank()) "특이사항 없음" else keyDialogue)
-        }
+    private fun rideStamp(ms: Long): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.KOREA).apply {
+        timeZone = TimeZone.getTimeZone("Asia/Seoul")
+    }.format(Date(ms))
 
+    // 개별 라이딩 파일(.json)로 저장
+    private fun saveRideToIndividualFile() {
+        val startMs = if (rideRecorder.startedAtMs > 0) rideRecorder.startedAtMs else System.currentTimeMillis()
+        val fileName = "ride_${rideStamp(startMs)}.json"
         try {
-            File(ridesDir, fileName).writeText(obj.toString(2), Charsets.UTF_8)
+            File(ridesDir, fileName).writeText(buildRideJson().toString(2), Charsets.UTF_8)
+            liveRideFile.delete()
             sessionMemory.clear()
             refreshRideFiles()
-            addLog("파일저장", "개별 라이딩 파일 저장됨: $fileName", Color(0xFFA78BFA))
+            addLog("파일저장", "라이딩 저장됨: $fileName (대화 ${rideRecorder.dialogue.size}건 · 구간 ${rideRecorder.stepStats.size}개)", Color(0xFFA78BFA))
         } catch (e: Exception) {
             addLog("오류", "라이딩 파일 저장 실패: ${e.message}", Color(0xFFFB7185))
         }
+    }
+
+    // 라이딩 중 30초마다 임시 저장
+    private fun saveLiveRideSnapshot() {
+        try {
+            liveRideFile.writeText(buildRideJson().toString(), Charsets.UTF_8)
+        } catch (_: Exception) {}
+    }
+
+    // 앱이 라이딩 도중 꺼졌다면 마지막 임시 저장본을 라이딩 파일로 복구
+    private fun recoverLiveRideIfAny() {
+        if (!liveRideFile.exists()) return
+        try {
+            val o = JSONObject(liveRideFile.readText(Charsets.UTF_8))
+            if (o.optInt("duration_min", 0) >= 1) {
+                o.put("notes", "(앱 종료로 중단된 라이딩 자동 복구) " + o.optString("notes", ""))
+                val name = "ride_${rideStamp(liveRideFile.lastModified())}_recovered.json"
+                File(ridesDir, name).writeText(o.toString(2), Charsets.UTF_8)
+                addLog("파일저장", "중단된 라이딩을 복구했습니다: $name", Color(0xFFFBBF24))
+            }
+        } catch (_: Exception) {}
+        liveRideFile.delete()
     }
 
     private fun deleteRideFile(fileName: String) {
@@ -852,7 +891,9 @@ class MainActivity : ComponentActivity() {
         if (rideFileList.isEmpty()) return ""
         return rideFileList.take(15).joinToString("\n") { r ->
             val rBal = 100.0 - r.balanceLeft
-            "- [${r.date}] ${r.workout} ${r.durationMin}분 | 평균 ${r.avgPower}W/${r.avgHr}bpm EF ${r.ef} | 밸런스 ${String.format(Locale.US, "%.1f:%.1f", r.balanceLeft, rBal)} TE ${r.teLeft}% PS ${r.psLeft}% | ${r.notes}"
+            val head = "- [${r.date}] ${r.workout} ${r.durationMin}분 | 평균 ${r.avgPower}W · NP ${r.np}W · TSS ${r.tss} / ${r.avgHr}bpm EF ${r.ef} 분리도 ${r.decoupling} | 밸런스 ${String.format(Locale.US, "%.1f:%.1f", r.balanceLeft, rBal)} TE ${r.teLeft}% PS ${r.psLeft}% | ${r.notes.take(160)}"
+            if (r.stepsSummary.isBlank()) head
+            else head + "\n   구간 수행: " + r.stepsSummary.lines().take(8).joinToString(" / ").take(500)
         }
     }
 
@@ -1181,6 +1222,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun sanitizeCoachText(text: String): String = VoiceCoachManager.stripEmoji(text)
+        .replace("**", "")
+        .replace("__", "")
+        .replace(Regex("(?m)^\\s*#+\\s*"), "")
+        .replace(Regex("[ \\t]{2,}"), " ")
+        .replace(Regex("\\n{3,}"), "\n\n")
+        .trim()
+
     // 코치 음성이 끝날 때까지 대기 (말 시작 지연을 고려해 잠깐 기다린 뒤 확인)
     private suspend fun waitUntilSpeechDone(maxMs: Long = 90_000L) {
         delay(300)
@@ -1196,6 +1245,13 @@ class MainActivity : ComponentActivity() {
     private fun askGemini(eventType: String, detail: String): Job {
         val isCycling = isCyclingQuestion(eventType, detail)
         val effectiveEventType = if (isCycling) eventType else "GENERAL_CHAT"
+
+        // 라이딩 중 대화는 전부 라이딩 기록에 남김 (예전엔 마지막 몇 개만 260자로 잘려 저장됐음)
+        val wasRiding = isRidingState.value
+        val askMinute = elapsedSecState.intValue / 60
+        if (wasRiding && eventType == "RIDER_VOICE_QUESTION") {
+            rideRecorder.addDialogue(askMinute, "나", detail.replace(Regex("^\\[(의문문|평서문)\\]\\s*"), ""))
+        }
 
         sessionMemory.add("Q($effectiveEventType): $detail")
         if (sessionMemory.size > 16) sessionMemory.removeAt(0)
@@ -1232,6 +1288,10 @@ class MainActivity : ComponentActivity() {
                     appendLine("- 필요한 경우에만 관련 데이터(CTL/TSB/HRV/파워/심박/추세)를 자연스럽게 녹여 쓰세요. 모든 수치를 강제 인용하지 마세요.")
                     appendLine("- 답변 길이는 상황에 맞추세요(짧은 무전은 간결하게, 전략/원인 질문은 충분히).")
                     appendLine("- 절대 '팀카 무전 끝', '무전 끝', '이상입니다', '오버' 같은 종료 인사를 붙이지 마세요.")
+                    appendLine("- [라이딩 기록 분석]의 구간별 수행(목표 대비 %, 범위 유지율), 최근 1분 단위 흐름, 구간 내 심박 변화, 분리도를 근거로 '지금 무엇을 어떻게 바꿀지' 구체적으로 코칭하세요. 계기판 순간 수치만 읽어주지 마세요.")
+                    appendLine("- [이번 라이딩 대화 기록]에서 이미 한 조언은 반복하지 말고, 그 조언이 실제로 지켜졌는지 데이터로 확인해 피드백하세요.")
+                    appendLine("- 워크아웃 구간 목표(파워·케이던스)는 [워크아웃 진행]의 현재 구간 값을 기준으로 하세요.")
+                    appendLine("- 답변은 음성으로 읽힙니다. 이모지, 특수기호, 마크다운(**, #, -, 표)을 절대 쓰지 말고 말하듯 평문으로만 답하세요.")
                     if (antiRepeatHint.isNotBlank()) appendLine(antiRepeatHint)
                     appendLine("- 질문 유형: [$intentTag] / 말투: [${selectedToneState.value}]")
                 }
@@ -1241,6 +1301,7 @@ class MainActivity : ComponentActivity() {
                     appendLine("지금 질문은 자전거 훈련·생리 데이터가 아닌 일반 상황/일상 질문입니다.")
                     appendLine("- 파워, 심박, 케이던스, FTP, CTL, ATL, TSB, HRV, 수면부채 등 라이딩 지표를 억지로 끌어오지 마세요.")
                     appendLine("- 일반 비서/대화 상대처럼 질문 자체에만 정확하고 자연스럽게 답하세요.")
+                    appendLine("- 답변은 음성으로 읽힙니다. 이모지, 특수기호, 마크다운(**, #, -, 표)을 절대 쓰지 말고 말하듯 평문으로만 답하세요.")
                     if (antiRepeatHint.isNotBlank()) appendLine(antiRepeatHint)
                 }
             }
@@ -1253,6 +1314,9 @@ class MainActivity : ComponentActivity() {
                     if (activeCumulative.isNotBlank()) {
                         appendLine(activeCumulative)
                     }
+                    // 1초 단위로 기록 중인(또는 방금 끝난) 라이딩 전체 흐름 분석
+                    val recorderBlock = rideRecorder.buildCoachingContext(currentStepIdxState.intValue, effectiveStepSecState.intValue)
+                    if (recorderBlock.isNotBlank()) appendLine(recorderBlock)
                     if (fileMemoryText.isNotBlank()) appendLine("[앱 저장 개별 라이딩 파일 히스토리]\n$fileMemoryText")
                     if (dailyChatText.isNotBlank()) appendLine("[오늘 일상 대화 기록]\n$dailyChatText")
                     if (shortTermText.isNotBlank()) appendLine("[현재 라이딩 대화 흐름] $shortTermText")
@@ -1266,7 +1330,7 @@ class MainActivity : ComponentActivity() {
 
             val (modelLabel, targetModels) = resolveTargetModels(effectiveEventType, detail)
 
-            val reply = engine.askCoach(
+            val rawReply = engine.askCoach(
                 eventType = effectiveEventType,
                 detail = if (isCycling) "[$intentTag] $detail" else detail,
                 reportSummary = fullContextPrompt,
@@ -1277,9 +1341,21 @@ class MainActivity : ComponentActivity() {
                 temperature = toneTemperature(selectedToneState.value),
                 preferredModels = targetModels
             )
+            // 이모지·마크다운 제거 (음성으로 읽을 때 "웃는 얼굴" 등으로 읽히는 문제)
+            val reply = if (rawReply.startsWith("[API 오류]")) rawReply else sanitizeCoachText(rawReply)
             if (reply.startsWith("[API 오류]")) {
                 addLog("API오류", reply, Color(0xFFFB7185))
                 return@launch
+            }
+            if (wasRiding) {
+                val role = when (eventType) {
+                    "PERIODIC_BRIEFING" -> "꿀비스(정기 브리핑)"
+                    "STEP_CHANGE" -> "꿀비스(구간 전환)"
+                    "SESSION_START" -> "꿀비스(시작)"
+                    "MANUAL_BRIEFING" -> "꿀비스(브리핑)"
+                    else -> "꿀비스"
+                }
+                rideRecorder.addDialogue(askMinute, role, reply)
             }
             sessionMemory.add(if (isCycling) "A: $reply" else "A_GEN: $reply")
             if (sessionMemory.size > 16) sessionMemory.removeAt(0)
@@ -1486,7 +1562,8 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (parsedWorkoutPlan != null) {
+                    // 사용자가 직접 워크아웃을 골랐거나 라이딩 중이면 오늘 계획으로 덮어쓰지 않음
+                    if (parsedWorkoutPlan != null && !userPickedWorkout && !isRidingState.value) {
                         withContext(Dispatchers.Main) {
                             syncedReportWorkoutState.value = parsedWorkoutPlan
                         }
@@ -1655,8 +1732,8 @@ class MainActivity : ComponentActivity() {
         var sensorSearchQuery by remember { mutableStateOf("") }
         var showRideFilesDialog by remember { mutableStateOf(false) }
         var selectedRideFile by remember { mutableStateOf<RideFileRecord?>(null) }
-        var currentStepIdx by remember { mutableIntStateOf(0) }
-        var effectiveStepSec by remember { mutableIntStateOf(0) }
+        var currentStepIdx by currentStepIdxState
+        var effectiveStepSec by effectiveStepSecState
         var lastBriefSec by remember { mutableIntStateOf(0) }
         var kstText by remember { mutableStateOf("") }
         var questionInput by remember { mutableStateOf("") }
@@ -1691,6 +1768,9 @@ class MainActivity : ComponentActivity() {
         val handsFreeOn by handsFreeState
         val handsFreeStage by handsFreeStageState
 
+        // ★ 진행도가 안 올라가던 원인: LaunchedEffect(Unit)는 앱을 켤 때 선택돼 있던 워크아웃(프리라이딩)만 기억했음.
+        //   rememberUpdatedState로 항상 '지금 선택된' 워크아웃을 보도록 수정
+        val latestWorkout by rememberUpdatedState(activeWorkout)
         LaunchedEffect(Unit) {
             val sdf = SimpleDateFormat("yyyy-MM-dd (E) HH:mm:ss", Locale.KOREA).apply {
                 timeZone = TimeZone.getTimeZone("Asia/Seoul")
@@ -1698,47 +1778,76 @@ class MainActivity : ComponentActivity() {
             while (true) {
                 kstText = "${sdf.format(Date())} KST · FTP 197W · LTHR 147"
                 val isIndoorMode = (selectedTab == 0)
-                activeWorkoutNameForAi = if (isIndoorMode) activeWorkout.name else (activeOutdoorCourseState.value?.name ?: "야외 자유 주행")
-                activeStepNameForAi = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
-                    activeWorkout.steps[currentStepIdx].name
-                } else {
-                    activeOutdoorCourseState.value?.summary ?: "야외/자유 주행"
+                val wk = latestWorkout
+                val hasSteps = isIndoorMode && !wk.isFreeRide && wk.steps.isNotEmpty()
+                if (hasSteps && currentStepIdx > wk.steps.lastIndex) {
+                    currentStepIdx = 0
+                    effectiveStepSec = 0
                 }
+                val curStep = if (hasSteps) wk.steps[currentStepIdx] else null
 
-                // 1초 주기로 타이머 및 시뮬레이션/누적 통계 갱신
+                activeWorkoutNameForAi = if (isIndoorMode) wk.name else (activeOutdoorCourseState.value?.name ?: "야외 자유 주행")
+                activeStepNameForAi = curStep?.let { "${currentStepIdx + 1}/${wk.steps.size} ${it.name} (목표 ${it.targetWatts}W/${it.targetCadence}rpm)" }
+                    ?: (activeOutdoorCourseState.value?.summary ?: "야외/자유 주행")
+
+                // 1초 주기로 타이머 · 실시간 기록 · 구간 진행 갱신
                 if (isRidingState.value && !isPausedState.value) {
                     elapsedSecState.intValue += 1
-                    recordLiveSampleForCoaching(powerState.intValue, hrState.intValue)
+                    val sec = elapsedSecState.intValue
+                    val pwr = powerState.intValue
+                    val hrNow = hrState.intValue
+                    val cad = cadenceState.intValue
+                    recordLiveSampleForCoaching(pwr, hrNow)
 
-                    if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
-                        effectiveStepSec += 1
-                        val curStep = activeWorkout.steps[currentStepIdx]
+                    // 라이딩 도중 워크아웃을 바꿨으면 기록기에도 반영
+                    if (rideRecorder.workoutName != activeWorkoutNameForAi) {
+                        rideRecorder.updateWorkout(activeWorkoutNameForAi, if (hasSteps) wk.steps else emptyList())
+                    }
+                    rideRecorder.addSample(
+                        sec, pwr, hrNow, cad, balanceLeftState.doubleValue,
+                        stepIdx = if (hasSteps) currentStepIdx else -1,
+                        step = curStep
+                    )
+
+                    if (curStep != null) {
+                        // 구간 시간은 페달을 돌릴 때만 흐름 (신호등·물 마시기 등으로 멈추면 구간 타이머도 멈춤)
+                        val pedaling = pwr > 0 || cad > 0
+                        if (pedaling) effectiveStepSec += 1
                         if (effectiveStepSec >= curStep.durationSec) {
-                            if (currentStepIdx < activeWorkout.steps.lastIndex) {
+                            if (currentStepIdx < wk.steps.lastIndex) {
+                                val doneLine = rideRecorder.stepStats[currentStepIdx]?.let { rideRecorder.stepLine(it) } ?: curStep.name
                                 currentStepIdx += 1
                                 effectiveStepSec = 0
-                                val nextStep = activeWorkout.steps[currentStepIdx]
-                                askGemini("STEP_CHANGE", "다음 단계 전환: ${nextStep.name} (목표 ${nextStep.targetWatts}W)")
+                                val nextStep = wk.steps[currentStepIdx]
+                                askGemini(
+                                    "STEP_CHANGE",
+                                    "구간 전환. 방금 끝난 구간 결과: $doneLine → 다음 ${currentStepIdx + 1}/${wk.steps.size}단계 ${nextStep.name} " +
+                                        "(목표 ${nextStep.targetWatts}W / ${nextStep.targetCadence}rpm, ${formatSec(nextStep.durationSec)}). 방금 구간 피드백과 다음 구간 요령을 짧게."
+                                )
+                            } else if (!workoutCompleteAnnounced) {
+                                workoutCompleteAnnounced = true
+                                askGemini("STEP_CHANGE", "워크아웃 전체 완료: ${wk.name}. 구간별 수행 결과를 근거로 짧게 총평하고 쿨다운을 안내.")
                             }
                         }
                     }
 
+                    // 30초마다 임시 저장 (앱이 꺼져도 복구)
+                    if (sec % 30 == 0) saveLiveRideSnapshot()
+
                     // 주기적 AI 브리핑
                     val interval = briefIntervalSecState.intValue
-                    if (interval > 0 && elapsedSecState.intValue - lastBriefSec >= interval) {
-                        lastBriefSec = elapsedSecState.intValue
-                        askGemini("PERIODIC_BRIEFING", "${elapsedSecState.intValue / 60}분 경과 정기 브리핑")
+                    if (interval > 0 && sec - lastBriefSec >= interval) {
+                        lastBriefSec = sec
+                        askGemini("PERIODIC_BRIEFING", "${sec / 60}분 경과 정기 브리핑. 지난 브리핑 이후 흐름 변화와 현재 구간 목표 대비 수행을 근거로.")
                     }
                 }
 
                 if (isSimulatingState.value) {
-                    val targetW = if (isIndoorMode && !activeWorkout.isFreeRide && activeWorkout.steps.isNotEmpty()) {
-                        activeWorkout.steps[currentStepIdx].targetWatts
-                    } else 145
+                    val targetW = curStep?.targetWatts ?: 145
                     val simW = (targetW + (-8..8).random()).coerceAtLeast(60)
                     powerState.intValue = simW
                     hrState.intValue = (118 + (simW / 6) + (-2..2).random()).coerceIn(95, 173)
-                    cadenceState.intValue = (86 + (-3..4).random())
+                    cadenceState.intValue = ((curStep?.targetCadence ?: 86) + (-3..4).random())
                 }
 
                 delay(1000L)
@@ -2048,6 +2157,7 @@ class MainActivity : ComponentActivity() {
                                             onClick = {
                                                 if (item.workoutPlan != null) {
                                                     syncedReportWorkoutState.value = item.workoutPlan
+                                                    userPickedWorkout = true
                                                     selectedWorkoutIdx = 0
                                                     currentStepIdx = 0
                                                     effectiveStepSec = 0
@@ -2082,6 +2192,7 @@ class MainActivity : ComponentActivity() {
                                         modifier = if (isCurrent) Modifier.background(Color(0xFF334155).copy(alpha = 0.65f)) else Modifier,
                                         onClick = {
                                             selectedWorkoutIdx = freeIdx
+                                            userPickedWorkout = true
                                             currentStepIdx = 0
                                             effectiveStepSec = 0
                                             showWorkoutMenu = false
@@ -2133,10 +2244,30 @@ class MainActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("달성 진행도 (${progressPct}%)", color = Color(0xFF94A3B8), fontSize = 10.sp)
+                                    Text(
+                                        if (isRiding && power <= 0 && cadence <= 0) "⏸ 페달 정지 — 구간 시간 멈춤 (${progressPct}%)" else "구간 진행 (${progressPct}%)",
+                                        color = if (isRiding && power <= 0 && cadence <= 0) Color(0xFFFBBF24) else Color(0xFF94A3B8),
+                                        fontSize = 10.sp
+                                    )
                                     Text("남은 시간 ${formatSec(remainSec)}", color = Color(0xFFCBD5E1), fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                 }
                                 Spacer(Modifier.height(8.dp))
+                                // 이 구간 실제 수행 (목표 대비 평균 파워 · 목표 범위 유지율)
+                                rideRecorder.stepStats[safeIdx]?.takeIf { isRiding && it.pCnt > 0 }?.let { st ->
+                                    Spacer(Modifier.height(3.dp))
+                                    val pctColor = when {
+                                        st.pctOfTarget in 95..105 -> Color(0xFF34D399)
+                                        st.pctOfTarget in 88..112 -> Color(0xFFFBBF24)
+                                        else -> Color(0xFFFB7185)
+                                    }
+                                    Text(
+                                        "이 구간 평균 ${st.avgP}W · 목표 대비 ${st.pctOfTarget}% · 범위 유지 ${st.inTargetPct}% · 케이던스 ${st.avgC}",
+                                        color = pctColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Spacer(Modifier.height(5.dp))
                                 LinearProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier
@@ -2211,6 +2342,7 @@ class MainActivity : ComponentActivity() {
                                         isPausedState.value = false
                                         lastBriefSec = elapsedSecState.intValue
                                         startForegroundCoachingService()
+                                        rideRecorder.reset(activeWorkout.name, if (activeWorkout.isFreeRide) emptyList() else activeWorkout.steps)
                                         askGemini("SESSION_START", "실내 워크아웃 시작: ${activeWorkout.name}")
                                     }
                                 },
@@ -2412,6 +2544,7 @@ class MainActivity : ComponentActivity() {
                                         lastBriefSec = elapsedSecState.intValue
                                         startForegroundCoachingService()
                                         val cName = selectedCourse?.name ?: "자유 야외 주행"
+                                        rideRecorder.reset(cName, emptyList())
                                         askGemini("SESSION_START", "야외 라이딩 시작 (코스: $cName)")
                                     }
                                 },
@@ -3119,7 +3252,10 @@ class MainActivity : ComponentActivity() {
                     )
                 },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         Text("워크아웃: ${record.workout}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text("파일명: ${record.fileName}", color = Color(0xFF94A3B8), fontSize = 10.sp)
                         Text("주행 시간: ${record.durationMin}분", color = Color(0xFFCBD5E1), fontSize = 11.sp)
@@ -3132,8 +3268,26 @@ class MainActivity : ComponentActivity() {
                             fontSize = 11.sp
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text("대화/메모 기록", color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        Text(record.notes, color = Color(0xFFE2E8F0), fontSize = 11.sp)
+                        if (record.np > 0) {
+                            Text("NP ${record.np}W · TSS ${record.tss} · 분리도 ${record.decoupling}", color = Color(0xFF7DD3FC), fontSize = 11.sp)
+                        }
+                        if (record.stepsSummary.isNotBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text("구간별 수행", color = Color(0xFF34D399), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(record.stepsSummary, color = Color(0xFFCBD5E1), fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (record.dialogue.isNotEmpty()) "대화 기록 (${record.dialogue.size}건)" else "대화/메모 기록",
+                            color = Color(0xFFA78BFA), fontSize = 11.sp, fontWeight = FontWeight.Bold
+                        )
+                        if (record.dialogue.isNotEmpty()) {
+                            record.dialogue.forEach { line ->
+                                Text(line, color = if (line.contains(" 나: ")) Color.White else Color(0xFFE2E8F0), fontSize = 11.sp)
+                            }
+                        } else {
+                            Text(record.notes, color = Color(0xFFE2E8F0), fontSize = 11.sp)
+                        }
                     }
                 },
                 confirmButton = {
