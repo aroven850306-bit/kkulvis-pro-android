@@ -17,6 +17,17 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 
 class VoiceCoachManager(private val context: Context) {
+
+    companion object {
+        // 이모지·그림문자·국기·변형 선택자·결합 문자(ZWJ) 범위
+        private val EMOJI_REGEX = Regex(
+            "[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{1F1E6}-\\x{1F1FF}" +
+                "\\x{FE00}-\\x{FE0F}\\x{200D}\\x{20E3}\\x{E0020}-\\x{E007F}\\x{2300}-\\x{23FF}\\x{2190}-\\x{21FF}]"
+        )
+
+        /** 이모지 제거 (화면 로그·저장 기록·음성 모두에 사용) */
+        fun stripEmoji(s: String): String = s.replace(EMOJI_REGEX, "")
+    }
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
@@ -122,7 +133,7 @@ class VoiceCoachManager(private val context: Context) {
 
     // 문장 끝(. ! ? …)에서 나누고, 180자가 넘는 덩어리는 한 번 더 자름. 마크다운 기호는 읽지 않음
     private fun splitForSpeech(text: String): List<String> {
-        val clean = text
+        val clean = stripEmoji(text)
             .replace(Regex("[*#`_>|]"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
