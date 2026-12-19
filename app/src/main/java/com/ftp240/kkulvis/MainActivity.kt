@@ -1047,7 +1047,12 @@ class MainActivity : ComponentActivity() {
 
                     val parsedSchedules = mutableListOf<ReportScheduleItem>()
                     try {
-                        val rowRegex = Regex("""<div class="day-row([^"]*)"[^>]*>([\s\S]*?)</div>\s*(?=<div class="day-row|</div>\s*<!--)""")
+                        val todayMmDd = SimpleDateFormat("MM/dd", Locale.KOREA).apply {
+                            timeZone = TimeZone.getTimeZone("Asia/Seoul")
+                        }.format(Date())
+                        val rowsSectionMatch = Regex("""<div class="day-rows"[^>]*>([\s\S]*?)</div>\s*</section>""").find(html)
+                        val rowsSource = rowsSectionMatch?.groupValues?.get(1) ?: html
+                        val rowRegex = Regex("""<div class="day-row([^"]*)"[^>]*>([\s\S]*?)(?=<div class="day-row|</div>\s*$)""")
                         val hdrRegex = Regex("""<div class="day-hdr"[^>]*>([\s\S]*?)</div>""")
                         val titleRegex = Regex("""<div class="day-title"[^>]*>([\s\S]*?)</div>""")
                         val tssRegex = Regex("""<div class="day-tss[^"]*"[^>]*>([\s\S]*?)</div>""")
@@ -1060,7 +1065,8 @@ class MainActivity : ComponentActivity() {
                             .replace(Regex("""\s+"""), " ")
                             .trim()
 
-                        rowRegex.findAll(html).forEach { m ->
+                        val tempItems = mutableListOf<ReportScheduleItem>()
+                        rowRegex.findAll(rowsSource).forEach { m ->
                             val cls = m.groupValues[1]
                             val body = m.groupValues[2]
                             val dHdr = stripTags(hdrRegex.find(body)?.groupValues?.get(1) ?: "")
@@ -1069,18 +1075,28 @@ class MainActivity : ComponentActivity() {
                             val bpKey = dlRegex.find(body)?.groupValues?.get(1)
                             if (dHdr.isNotBlank() && dTitle.isNotBlank()) {
                                 val isDone = cls.contains("done") || dHdr.contains("완료")
-                                val isToday = cls.contains("today") || dHdr.contains("오늘")
+                                val isToday = dHdr.contains(todayMmDd)
                                 val linkedPlan = if (bpKey != null) {
                                     parsedBlueprints[bpKey]?.copy(
                                         id = "sched_${dHdr.hashCode()}",
-                                        name = "📄 [$dHdr] $dTitle"
+                                        name = "[${dHdr.take(1)}] $dTitle"
                                     )
                                 } else {
                                     null
                                 }
-                                parsedSchedules.add(ReportScheduleItem(dHdr, dTitle, dTss, isDone, isToday, linkedPlan))
+                                tempItems.add(ReportScheduleItem(dHdr, dTitle, dTss, isDone, isToday, linkedPlan))
                             }
                         }
+                        // 현재 KST 날짜와 일치하는 항목이 없으면 HTML의 class="today" 첫 번째 항목 1개만 폴백 강조
+                        if (tempItems.none { it.isToday }) {
+                            val fallbackIdx = rowRegex.findAll(rowsSource).toList().indexOfFirst {
+                                it.groupValues[1].contains("today")
+                            }
+                            if (fallbackIdx in tempItems.indices) {
+                                tempItems[fallbackIdx] = tempItems[fallbackIdx].copy(isToday = true)
+                            }
+                        }
+                        parsedSchedules.addAll(tempItems)
                     } catch (_: Exception) {}
 
                     if (parsedSchedules.isNotEmpty()) {
@@ -1581,9 +1597,12 @@ class MainActivity : ComponentActivity() {
                             val displayTitle = when {
                                 activeWorkout.isFreeRide -> "실내 프리라이딩 (자유 주행)"
                                 activeWorkout.id.startsWith("bp_") || activeWorkout.id.startsWith("sched_") ->
-                                    "★ [오늘 KST] ${activeWorkout.name.removePrefix("📄 ").trim()}"
-                                else -> "★ ${activeWorkout.name}"
+                                    activeWorkout.name.removePrefix("📄 ").trim()
+                                else -> activeWorkout.name
                             }
+                            val isSelectedToday = syncedScheduleItems.firstOrNull { it.isToday }?.let { todayItem ->
+                                !activeWorkout.isFreeRide && activeWorkout.name.contains(todayItem.title.take(10))
+                            } ?: false
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1597,7 +1616,7 @@ class MainActivity : ComponentActivity() {
                             ) {
                                 Text(
                                     displayTitle,
-                                    color = if (activeWorkout.isFreeRide) Color(0xFFE2E8F0) else Color(0xFFFDE047),
+                                    color = if (isSelectedToday) Color(0xFFFDE047) else Color(0xFFE2E8F0),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
@@ -1615,14 +1634,10 @@ class MainActivity : ComponentActivity() {
                                     .background(Color(0xFF070B14))
                                     .border(1.dp, Color(0xFF334155), RoundedCornerShape(6.dp))
                             ) {
-                                // 동기화된 보고서 주간 일정 ([오늘 KST], [월]~[일]) — 1·2번 스크린샷과 동일한 한 줄 UI
+                                // 동기화된 보고서 주간 일정 ([월]~[일]) — 오늘 날짜만 노란색으로 강조
                                 if (syncedScheduleItems.isNotEmpty()) {
                                     syncedScheduleItems.forEach { item ->
-                                        val labelText = if (item.isToday) {
-                                            "★ [오늘 KST] [${item.dayHeader.take(1)}] ${item.title}"
-                                        } else {
-                                            "[${item.dayHeader.take(1)}] ${item.title}"
-                                        }
+                                        val labelText = "[${item.dayHeader.take(1)}] ${item.title}"
                                         val isCurrent = activeWorkout.name.contains(item.title.take(10))
                                         DropdownMenuItem(
                                             text = {
