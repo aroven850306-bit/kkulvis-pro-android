@@ -18,8 +18,8 @@ class GeminiCoachEngine(private val apiKey: String) {
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
-    // 기본 모델: gemini-3.8-flash (필요 시 gemini-2.5-flash 폴백)
-    private val models = listOf("gemini-3.8-flash", "gemini-2.5-flash")
+    // 기본 모델: gemini-3.5-flash-lite (500 RPD) -> 폴백: gemini-3.1-flash-lite (500 RPD)
+    private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite")
 
     suspend fun askCoach(
         eventType: String,
