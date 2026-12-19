@@ -17,7 +17,7 @@ import com.ftp240.kkulvis.MainActivity
  * 화면이 꺼지거나 앱이 백그라운드로 가도 마이크·블루투스 센서·음성 코칭이 계속 살아 있도록
  * 안드로이드에 "지금 마이크를 쓰는 중"이라고 알리는 포그라운드 서비스.
  *
- * Android 14(API 34)부터는 서비스 종류(microphone / connectedDevice)를 명시하지 않으면
+ * Android 14(API 34)부터는 서비스 종류(microphone / connectedDevice / location)를 명시하지 않으면
  * 백그라운드에서 마이크가 무음으로 막히거나 앱이 강제 종료됩니다.
  */
 class CoachingForegroundService : Service() {
@@ -59,21 +59,20 @@ class CoachingForegroundService : Service() {
         createChannel()
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // 1순위: 마이크 + 블루투스 센서 / 실패 시(블루투스 권한 없음 등) 마이크만
-            try {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-                )
-            } catch (_: Exception) {
+            val mic = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            val ble = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            val gps = ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            // 마이크 + 블루투스 센서 + GPS(야외) 순서로 시도하고, 권한이 없는 항목은 빼고 다시 시도
+            val candidates = listOf(mic or ble or gps, mic or ble, mic or gps, mic, ble or gps, ble)
+            var started = false
+            for (type in candidates) {
                 try {
-                    startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-                } catch (_: Exception) {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
+                    startForeground(NOTIFICATION_ID, notification, type)
+                    started = true
+                    break
+                } catch (_: Exception) {}
             }
+            if (!started) startForeground(NOTIFICATION_ID, notification)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
